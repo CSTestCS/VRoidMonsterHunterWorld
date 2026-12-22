@@ -40,6 +40,7 @@ internal sealed unsafe class PresentHook : IDisposable
 
     public bool Install()
     {
+        GameLog.Step("install drawing hooks");
         try
         {
             nint hwnd = D3D.CreateWindowExW(0, "STATIC", "VRoidAvatarProbe", 0x00CF0000 /* WS_OVERLAPPEDWINDOW */, 0, 0, 64, 64, 0, 0, 0, 0);
@@ -82,7 +83,7 @@ internal sealed unsafe class PresentHook : IDisposable
     private int PresentDetour(nint swapChain, uint syncInterval, uint flags)
     {
         try { Frame(swapChain); }
-        catch (Exception e) { Status = "frame error: " + e.Message; }
+        catch (Exception e) { Status = "frame error: " + e.Message; Safe.Report("frame", e); }
         _candidateDsv = _frameDsv;
         _frameDsv = 0;
         return _present!.Original(swapChain, syncInterval, flags);
@@ -90,6 +91,7 @@ internal sealed unsafe class PresentHook : IDisposable
 
     private void Frame(nint swapChain)
     {
+        GameLog.Step("first frame in Present");
         if (_failed) return;
         if (_device == 0)
         {
@@ -119,10 +121,14 @@ internal sealed unsafe class PresentHook : IDisposable
 
     private int ResizeDetour(nint swapChain, uint count, uint width, uint height, uint format, uint flags)
     {
-        Renderer.OnResize();
-        lock (_dsvFullRes) { _dsvFullRes.Clear(); _clearValue.Clear(); }
-        _candidateDsv = _frameDsv = 0;
-        _width = width; _height = height;
+        try
+        {
+            Renderer.OnResize();
+            lock (_dsvFullRes) { _dsvFullRes.Clear(); _clearValue.Clear(); }
+            _candidateDsv = _frameDsv = 0;
+            _width = width; _height = height;
+        }
+        catch (Exception e) { Safe.Report("resize", e); }
         return _resize!.Original(swapChain, count, width, height, format, flags);
     }
 
@@ -131,24 +137,28 @@ internal sealed unsafe class PresentHook : IDisposable
     {
         _setTargets!.Original(ctx, count, rtvs, dsv);
         if (!TrackDepth || dsv == 0 || _device == 0) return;
-        bool full;
-        lock (_dsvFullRes)
+        try
         {
-            if (!_dsvFullRes.TryGetValue(dsv, out full))
+            bool full;
+            lock (_dsvFullRes)
             {
-                full = IsFullResolution(dsv);
-                if (_dsvFullRes.Count > 256) _dsvFullRes.Clear();
-                _dsvFullRes[dsv] = full;
+                if (!_dsvFullRes.TryGetValue(dsv, out full))
+                {
+                    full = IsFullResolution(dsv);
+                    if (_dsvFullRes.Count > 256) _dsvFullRes.Clear();
+                    _dsvFullRes[dsv] = full;
+                }
             }
+            if (full) _frameDsv = dsv;
         }
-        if (full) _frameDsv = dsv;
+        catch (Exception e) { Safe.Report("depth tracking", e); }
     }
 
     private void ClearDepthDetour(nint ctx, nint dsv, uint flags, float depth, byte stencil)
     {
         _clearDepth!.Original(ctx, dsv, flags, depth, stencil);
         if ((flags & D3D.ClearDepth) != 0 && TrackDepth)
-            lock (_dsvFullRes) _clearValue[dsv] = depth;
+            try { lock (_dsvFullRes) _clearValue[dsv] = depth; } catch (Exception e) { Safe.Report("depth clear", e); }
     }
 
     private bool IsFullResolution(nint dsv)

@@ -84,6 +84,8 @@ public sealed class OverlayPlugin : IPlugin
 
     private void Start()
     {
+        GameLog.StartSteps(_paths.PluginDir);
+        GameLog.Step("plugin start");
         GameLog.Tag = "[VRoidAvatar renderer]";
         Directory.CreateDirectory(_paths.AvatarDir);
         _settings = AvatarSettings.Load(_paths.SettingsPath);
@@ -95,26 +97,46 @@ public sealed class OverlayPlugin : IPlugin
         LoadMaterialList();
         _wantLoad = _settings.Avatar.Length > 0;
         _hook.OnFrame = RenderFrame;
-        _hook.Install();
         if (File.Exists(Path.Combine(_paths.PluginDir, "..", "VRoidAvatarNative", "VRoidAvatarNative.dll")))
             Log.Warn($"{GameLog.Tag} the native-model version is installed too; use only one of the two mods");
-        Log.Info($"{GameLog.Tag} loaded; {_store.Count} captured hunter files, {_avatarFiles.Length} avatars; {_hook.Status}");
+        Log.Info($"{GameLog.Tag} loaded; {_store.Count} captured hunter files, {_avatarFiles.Length} avatars");
     }
 
     public void OnUnload()
+    {
+        try { Unload(); } catch (Exception e) { Safe.Report("unload", e); }
+    }
+
+    private void Unload()
     {
         _parts.RestoreAll();
         _hook.Dispose();
         _capture?.Dispose();
     }
 
-    public void OnPreResourceLoad(MtDti dti, ref string path, ref LoadFlags flags) {
-        if (_loadError == null) _capture?.Prepare(dti);
-    }
+    public void OnResourceLoad(Resource? resource, MtDti dti, string path, LoadFlags flags) =>
+        Safe.Run("resource load", () => { if (_loadError == null) _capture?.Observe(resource, dti); });
 
     public void OnUpdate(float deltaTime)
     {
+        try { Update(deltaTime); } catch (Exception e) { Safe.Report("update", e); }
+    }
+
+    private int _updates;
+    private bool _hookTried;
+
+    private void Update(float deltaTime)
+    {
+        GameLog.Step("first update");
         if (_loadError != null) return;
+        // the drawing hooks go in once the game has been running for a few seconds (its renderer is up by then),
+        // not while the game is still starting
+        if (!_hookTried && ++_updates > 300)
+        {
+            _hookTried = true;
+            _hook.Install();
+            Log.Info($"{GameLog.Tag} {_hook.Status}");
+        }
         if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
         if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
         _hook.TrackDepth = _settings.Lighting.SceneryOcclusion;
@@ -319,6 +341,17 @@ public sealed class OverlayPlugin : IPlugin
 
     public void OnImGuiRender()
     {
+        try { DrawMenu(); }
+        catch (Exception e)
+        {
+            Safe.Report("menu", e);
+            try { ImGui.TextWrapped("Menu error: " + e.Message); } catch { }
+        }
+    }
+
+    private void DrawMenu()
+    {
+        GameLog.Step("first menu draw");
         if (_loadError != null)
         {
             ImGui.TextColored(new System.Numerics.Vector4(1f, 0.4f, 0.3f, 1f), "The mod could not start. Please report this text:");
@@ -369,8 +402,9 @@ public sealed class OverlayPlugin : IPlugin
             int mode = Math.Max(0, Array.IndexOf(DepthModes, l.DepthMode));
             if (ImGui.Combo("Depth direction", ref mode, DepthModes, DepthModes.Length)) { l.DepthMode = DepthModes[mode]; changed = true; }
             ImGui.Text("Status");
+            if (Safe.Errors > 0) ImGui.TextWrapped($"  Errors caught: {Safe.Errors}; last: {Safe.LastError}");
             ImGui.Text($"  Hunter: {_renderHunter.Status}");
-            ImGui.Text($"  Captured hunter models: {_store.Count}{(HasHunterSkeleton() ? "" : " (enter a hub or area once so the hunter's models load)")}");
+            ImGui.Text($"  Captured hunter models: {_store.Count}{(HasHunterSkeleton() ? "" : " (change area once, or return to the title screen and load the save again, so the hunter's models load)")}");
             ImGui.Text($"  Renderer: {_hook.Status}");
             ImGui.TextWrapped($"  Drawing: {_hook.Renderer.Status}");
             ImGui.Text($"  Scenery depth: {_depthStatus}");

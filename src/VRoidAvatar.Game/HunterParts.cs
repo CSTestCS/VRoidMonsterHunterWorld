@@ -71,6 +71,7 @@ internal sealed class HunterParts
 
     private void Scan(MtObject player)
     {
+        GameLog.Step("scan hunter parts");
         var previous = Parts.ToDictionary(x => x.Unit.Instance);
         var found = new List<HunterPart>();
         var parents = new HashSet<nint> { player.Instance };

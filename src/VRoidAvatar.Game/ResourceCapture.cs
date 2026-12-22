@@ -12,19 +12,21 @@ namespace VRoidAvatar.Game;
 /// loads them, by hooking the resource classes' LoadFrom(stream) virtual. Nothing is changed in what the game
 /// loads; the bytes only become templates for the converter.
 /// </summary>
-internal sealed unsafe class ResourceCapture
+internal sealed class ResourceCapture
 {
-    private delegate bool LoadFromDelegate(nint resource, nint stream);
+    // MT's LoadFrom returns a C++ bool (one byte): declared as byte so no BOOL marshalling is involved
+    private delegate byte LoadFromDelegate(nint resource, nint stream);
 
     public string[] Extensions = { "mod3", "mrl3", "tex" };
 
     private readonly TemplateStore _store;
-    private readonly ConcurrentDictionary<uint, string> _extensionOfDti = new();
+    private readonly ConcurrentDictionary<uint, byte> _seenDti = new();
     private readonly Dictionary<nint, Hook<LoadFromDelegate>> _hooks = new();
     private readonly ConcurrentDictionary<string, byte> _textureKinds = new();
     private readonly object _lock = new();
     public int Captured;
     public volatile bool Enabled = true;
+    public int HookCount { get { lock (_lock) return _hooks.Count; } }
 
     public ResourceCapture(TemplateStore store)
     {
@@ -32,46 +34,39 @@ internal sealed unsafe class ResourceCapture
         foreach (var p in store.Paths.Where(p => p.EndsWith(".tex"))) _textureKinds[TextureKind(p)] = 0;
     }
 
-    /// <summary>File extension of a resource class ("mod3", ...), learned once per class.</summary>
-    public string? ExtensionOf(MtDti dti) => _extensionOfDti.TryGetValue(dti.Id, out var e) ? e : null;
-
-    /// <summary>Called before every resource load: makes sure the class's loader is hooked before the file is read.</summary>
-    public void Prepare(MtDti dti)
+    /// <summary>
+    /// Called after the game loaded a resource (SharpPluginLoader's OnResourceLoad). The first time a class of
+    /// interest is seen, its LoadFrom (virtual 10, as SharpPluginLoader's Resource.LoadFrom) is hooked, taken
+    /// from the vtable of that real, game-created resource: no objects are created by the mod. Later loads of
+    /// that class (the hunter's files load again on every area change) are captured.
+    /// </summary>
+    public void Observe(Resource? resource, MtDti dti)
     {
-        if (_extensionOfDti.ContainsKey(dti.Id)) return;
+        if (resource == null || resource.Instance == 0 || !_seenDti.TryAdd(dti.Id, 0)) return;
+        string ext;
+        try { ext = resource.FileExtension.ToLowerInvariant(); }
+        catch { return; }
+        if (!Extensions.Contains(ext)) return;
         lock (_lock)
         {
-            if (_extensionOfDti.ContainsKey(dti.Id)) return;
-            string ext = "";
             try
             {
-                if (!dti.InheritsFrom("cResource")) { _extensionOfDti[dti.Id] = ""; return; }
-                var probe = dti.CreateInstance<Resource>();
-                if (probe.Instance == 0) { _extensionOfDti[dti.Id] = ""; return; }
-                ext = probe.FileExtension.ToLowerInvariant();
-                if (Extensions.Contains(ext))
-                {
-                    nint loadFrom = probe.GetVirtualFunction(10);
-                    if (!_hooks.ContainsKey(loadFrom))
-                    {
-                        _hooks[loadFrom] = null!;
-                        var hookRef = new StrongBox<Hook<LoadFromDelegate>>();
-                        hookRef.Value = Hook.Create<LoadFromDelegate>(loadFrom, (r, s) => LoadFromHook(hookRef.Value!, r, s));
-                        _hooks[loadFrom] = hookRef.Value;
-                        Log.Info($"{GameLog.Tag} capturing {dti.Name} (.{ext})");
-                    }
-                }
-                probe.Destroy(true);
+                GameLog.Step($"hook loader of {dti.Name}");
+                nint loadFrom = resource.GetVirtualFunction(10);
+                if (loadFrom == 0 || _hooks.ContainsKey(loadFrom)) return;
+                var box = new StrongBox<Hook<LoadFromDelegate>>();
+                box.Value = Hook.Create<LoadFromDelegate>(loadFrom, (r, st) => LoadFromHook(box.Value!, r, st));
+                _hooks[loadFrom] = box.Value;
+                Log.Info($"{GameLog.Tag} capturing {dti.Name} (.{ext})");
             }
             catch (Exception e)
             {
-                Log.Warn($"{GameLog.Tag} could not inspect resource class {dti.Name}: {e.Message}");
+                Log.Warn($"{GameLog.Tag} could not hook {dti.Name}: {e.Message}");
             }
-            _extensionOfDti[dti.Id] = ext;
         }
     }
 
-    private bool LoadFromHook(Hook<LoadFromDelegate> hook, nint resource, nint stream)
+    private byte LoadFromHook(Hook<LoadFromDelegate> hook, nint resource, nint stream)
     {
         if (!Enabled || resource == 0 || stream == 0) return hook.Original(resource, stream);
         string path, ext;
@@ -81,58 +76,42 @@ internal sealed unsafe class ResourceCapture
             path = TemplateStore.Normalize(res.FilePath);
             ext = res.FileExtension.ToLowerInvariant();
             if (path.EndsWith("." + ext)) path = path[..^(ext.Length + 1)];
+            if (!ShouldCapture(path, ext)) return hook.Original(resource, stream);
         }
         catch { return hook.Original(resource, stream); }
-        if (!ShouldCapture(path, ext)) return hook.Original(resource, stream);
 
         byte[]? data = null;
         try
         {
+            GameLog.Step($"first capture of a .{ext} file");
             var s = new MtStream(stream);
-            var vt = *(nint**)stream;
-            long start = ((delegate* unmanaged<nint, long>)vt[5])(stream);
-            data = ReadAll(stream, vt);
-            if (s.IsSeekable)
-            {
-                ((delegate* unmanaged<nint, long, int, long>)vt[12])(stream, start, 0);
-            }
-            else
-            {
-                // the stream cannot be rewound: hand the game an in-memory copy of what was read
-                var pinned = GC.AllocateArray<byte>(data.Length, pinned: true);
-                data.CopyTo(pinned, 0);
-                var mem = MtMemoryStream.Create(pinned);
-                if (mem == null) { Log.Error($"{GameLog.Tag} MtMemoryStream unavailable; capture disabled"); Enabled = false; return false; }
-                bool ok = hook.Original(resource, mem.Instance);
-                _ = Task.Run(() => Store(path, ext, data));
-                GC.KeepAlive(pinned);
-                return ok;
-            }
+            // only seekable streams are copied: the stream is rewound so the game reads exactly what it would have
+            if (!s.IsSeekable || !s.IsReadable) return hook.Original(resource, stream);
+            long start = s.Position;
+            data = ReadAll(s);
+            s.Seek(start, SeekOrigin.Begin);
+            if (s.Position != start) { Enabled = false; Log.Error($"{GameLog.Tag} stream rewind failed; capture disabled"); }
         }
         catch (Exception e)
         {
             Log.Warn($"{GameLog.Tag} capture of {path} failed: {e.Message}");
             data = null;
         }
-        bool result = hook.Original(resource, stream);
-        if (data != null && result) _ = Task.Run(() => Store(path, ext, data));
+        byte result = hook.Original(resource, stream);
+        if (data != null && result != 0) { var d = data; _ = Task.Run(() => Store(path, ext, d)); }
         return result;
     }
 
-    private static byte[] ReadAll(nint stream, nint* vt)
+    private static byte[] ReadAll(MtStream s)
     {
-        var read = (delegate* unmanaged<nint, nint, long, long>)vt[8];
         using var ms = new MemoryStream();
         var buffer = new byte[1 << 16];
-        fixed (byte* b = buffer)
+        while (true)
         {
-            while (true)
-            {
-                long n = read(stream, (nint)b, buffer.Length);
-                if (n <= 0) break;
-                ms.Write(buffer, 0, (int)n);
-                if (ms.Length > 256 << 20) throw new IOException("file too large");
-            }
+            long n = s.Read(buffer, buffer.Length);
+            if (n <= 0) break;
+            ms.Write(buffer, 0, (int)n);
+            if (ms.Length > 256 << 20) throw new IOException("file too large");
         }
         return ms.ToArray();
     }

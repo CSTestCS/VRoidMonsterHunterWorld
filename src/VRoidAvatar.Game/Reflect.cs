@@ -6,6 +6,36 @@ namespace VRoidAvatar.Game;
 internal static class GameLog
 {
     public static string Tag = "[VRoidAvatar]";
+    private static string? _stepFile;
+    private static readonly HashSet<string> _steps = new();
+    private static readonly object _lock = new();
+
+    /// <summary>Starts steps.log in the mod's folder (the previous run's log is kept as steps.prev.log).</summary>
+    public static void StartSteps(string folder)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            _stepFile = Path.Combine(folder, "steps.log");
+            if (File.Exists(_stepFile)) File.Copy(_stepFile, Path.Combine(folder, "steps.prev.log"), true);
+            File.WriteAllText(_stepFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} start\n");
+        }
+        catch { _stepFile = null; }
+    }
+
+    /// <summary>
+    /// Records the first time each risky step is reached, written to disk before the step runs: if the game
+    /// crashes, the last line of steps.log names the step that was running.
+    /// </summary>
+    public static void Step(string step)
+    {
+        if (_stepFile == null) return;
+        lock (_lock)
+        {
+            if (!_steps.Add(step)) return;
+            try { File.AppendAllText(_stepFile, $"{DateTime.Now:HH:mm:ss.fff} {step}\n"); } catch { }
+        }
+    }
 }
 
 /// <summary>One property of a game class as its type information describes it.</summary>

@@ -1,3 +1,4 @@
+using VRoidAvatar.Game;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -60,6 +61,7 @@ internal sealed unsafe class AvatarRenderer : IDisposable
 
     public bool Init(nint device)
     {
+        GameLog.Step("renderer init");
         try
         {
             Com.AddRef(device);
@@ -181,6 +183,7 @@ internal sealed unsafe class AvatarRenderer : IDisposable
     /// <summary>Uploads the avatar's meshes and textures (replacing any previous avatar).</summary>
     public void Upload(AvatarMesh mesh, IReadOnlyList<OverlayMaterial> materials, int boneCount)
     {
+        GameLog.Step("upload avatar to GPU");
         ReleaseAvatar();
         int vertexCount = mesh.VertexCount;
         var vertices = new byte[vertexCount * VertexStride];
@@ -280,6 +283,7 @@ internal sealed unsafe class AvatarRenderer : IDisposable
     /// <summary>Draws into the swap chain's current back buffer. Render thread, inside Present.</summary>
     public void Draw(nint swapChain, FrameData f, Func<uint, uint, nint> acquireGameDepth)
     {
+        GameLog.Step("draw avatar");
         if (!Ready || !f.Visible || f.Skin.Length == 0) return;
         nint backBuffer = 0, rtv = 0, gameDepth = 0;
         var state = new StateBackup();

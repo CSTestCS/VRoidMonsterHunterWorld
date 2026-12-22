@@ -32,6 +32,7 @@ internal sealed unsafe class JointAccess
     /// <summary>(Re)reads the joint array of a model. Cheap when nothing changed.</summary>
     public bool Bind(MtObject model)
     {
+        GameLog.Step("bind hunter joints");
         if (model.Instance == 0) { Status = "no model"; return false; }
         var prop = Reflect.Find(model, ArrayProperty);
         if (prop == null) { Status = $"{Reflect.ClassName(model)} has no joint array property"; return false; }
@@ -80,6 +81,7 @@ internal sealed unsafe class JointAccess
     /// </summary>
     private void ProbeWorld()
     {
+        GameLog.Step("probe joint world matrices");
         foreach (long off in new long[] { 0x20, 0x18, 0x10 })
         {
             int good = 0, tested = 0;

@@ -49,6 +49,7 @@ internal sealed class AvatarUnit
     /// <summary>Loads the model and creates its unit on the hunter's update line. Main thread only.</summary>
     public bool Create(Unit hunter)
     {
+        GameLog.Step("spawn avatar model");
         var rModel = MtDti.Find("rModel");
         if (rModel == null) { Status = "the game's model class was not found"; return false; }
         var resource = ResourceManager.GetResource<Resource>(ModelPath, rModel, LoadFlags.Blocking);
@@ -105,6 +106,7 @@ internal sealed class AvatarUnit
     /// </summary>
     public void Drive(HunterTracker hunter, AvatarSettings s, float dt, float wetness, bool simulate)
     {
+        GameLog.Step("drive avatar joints");
         if (Unit == null || !hunter.Valid) return;
         if (!_joints.Bind(Unit)) { Status = "waiting for the avatar's joints (" + _joints.Status + ")"; return; }
         if (_joints.Count < Rig.Bones.Count) { Status = $"the avatar model has {_joints.Count} joints, expected {Rig.Bones.Count}"; return; }

@@ -63,6 +63,8 @@ public sealed class NativePlugin : IPlugin
 
     private void Start()
     {
+        GameLog.StartSteps(_paths.PluginDir);
+        GameLog.Step("plugin start");
         GameLog.Tag = "[VRoidAvatar native]";
         Directory.CreateDirectory(_paths.AvatarDir);
         _settings = AvatarSettings.Load(_paths.SettingsPath);
@@ -81,18 +83,28 @@ public sealed class NativePlugin : IPlugin
 
     public void OnUnload()
     {
+        try { Unload(); } catch (Exception e) { Safe.Report("unload", e); }
+    }
+
+    private void Unload()
+    {
         _parts.RestoreAll();
         _unit?.Retire();
         _capture?.Dispose();
     }
 
     // capture only: the path is never changed
-    public void OnPreResourceLoad(MtDti dti, ref string path, ref LoadFlags flags) {
-        if (_loadError == null) _capture?.Prepare(dti);
-    }
+    public void OnResourceLoad(Resource? resource, MtDti dti, string path, LoadFlags flags) =>
+        Safe.Run("resource load", () => { if (_loadError == null) _capture?.Observe(resource, dti); });
 
     public void OnUpdate(float deltaTime)
     {
+        try { Update(deltaTime); } catch (Exception e) { Safe.Report("update", e); }
+    }
+
+    private void Update(float deltaTime)
+    {
+        GameLog.Step("first update");
         if (_loadError != null) return;
         if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
         if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
@@ -120,8 +132,14 @@ public sealed class NativePlugin : IPlugin
 
     public void OnEntityAnimationUpdate(Entity entity, AnimationId currentAnimation, float deltaTime)
     {
+        try { AnimationUpdate(entity, currentAnimation, deltaTime); } catch (Exception e) { Safe.Report("animation update", e); }
+    }
+
+    private void AnimationUpdate(Entity entity, AnimationId currentAnimation, float deltaTime)
+    {
         if (_loadError != null) return;
         if (_unit?.Unit == null || !_settings.Enabled || _hunter.Player == null || entity.Instance != _hunter.Player.Instance) return;
+        GameLog.Step("drive after hunter animation");
         if (!_hunter.Update()) return;
         _unit.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
         _animatedThisFrame = true;
@@ -215,6 +233,17 @@ public sealed class NativePlugin : IPlugin
 
     public void OnImGuiRender()
     {
+        try { DrawMenu(); }
+        catch (Exception e)
+        {
+            Safe.Report("menu", e);
+            try { ImGui.TextWrapped("Menu error: " + e.Message); } catch { }
+        }
+    }
+
+    private void DrawMenu()
+    {
+        GameLog.Step("first menu draw");
         if (_loadError != null)
         {
             ImGui.TextColored(new System.Numerics.Vector4(1f, 0.4f, 0.3f, 1f), "The mod could not start. Please report this text:");
@@ -252,8 +281,9 @@ public sealed class NativePlugin : IPlugin
         if (ImGui.TreeNode("Troubleshooting"))
         {
             ImGui.TextWrapped("Status");
+            if (Safe.Errors > 0) ImGui.TextWrapped($"  Errors caught: {Safe.Errors}; last: {Safe.LastError}");
             ImGui.Text($"  Hunter: {_hunter.Status}");
-            ImGui.Text($"  Captured hunter files: {_store.Count}{(HasTemplates() ? "" : " (enter a hub or area once so the hunter's files load)")}");
+            ImGui.Text($"  Captured hunter files: {_store.Count}{(HasTemplates() ? "" : " (change area once, or return to the title screen and load the save again, so the hunter's files load)")}");
             ImGui.Text($"  Avatar model: {_unit?.Status ?? "not built"}{(_unit?.UnitClass is { Length: > 0 } c ? $" [{c}]" : "")}");
             if (_unit != null)
             {

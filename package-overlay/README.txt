@@ -55,7 +55,9 @@ Then copy your .vrm (exported from VRoid Studio, VRM 0.x or 1.0) into
 
 FIRST RUN
 ---------
-1. Start the game and load your save. The mod reads your hunter's skeleton as the game loads
+1. Start the game and load your save. The mod learns your hunter's files the first time they
+   load after it is running: if nothing happens, change area once (or go back to the title
+   screen and load the save again). The mod reads your hunter's skeleton as the game loads
    it (to measure the hunter's height and pose), then loads the avatar in the background.
 2. The avatar appears in place of your hunter. Your hunter's parts are hidden on your screen
    only.
@@ -102,6 +104,13 @@ NO MENU?
   nativePC\plugins\CSharp\VRoidAvatarOverlay\VRoidAvatarOverlay.dll and look at SharpPluginLoader's
   console / log for lines starting with "[VRoidAvatar".
 - If the entry says "The mod could not start", please report the text shown there.
+
+GAME CRASHES?
+-------------
+Remove (or rename) nativePC\plugins\CSharp\VRoidAvatarOverlay to play without the mod, and send
+nativePC\plugins\CSharp\VRoidAvatarOverlay\steps.log: the mod writes each risky step there before
+doing it, so its last line names the step the game crashed in. (steps.prev.log is the run
+before.)
 
 NOT TESTED IN THE GAME
 ----------------------

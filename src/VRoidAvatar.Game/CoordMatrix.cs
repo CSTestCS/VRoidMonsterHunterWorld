@@ -14,6 +14,7 @@ internal static unsafe class CoordMatrix
 
     public static void Probe(MtObject model, Vector3 position, Quaternion rotation, float scale)
     {
+        GameLog.Step("model matrix probe");
         if (Offset != -2 || position.Length() < 100f) return;
         var expect = Matrix4x4.CreateScale(scale) * Matrix4x4.CreateFromQuaternion(rotation) * Matrix4x4.CreateTranslation(position);
         for (long off = 0x190; off <= 0x230; off += 0x10)
