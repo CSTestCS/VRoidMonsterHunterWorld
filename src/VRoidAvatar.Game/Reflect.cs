@@ -1,0 +1,167 @@
+using System.Numerics;
+using SharpPluginLoader.Core;
+
+namespace VRoidAvatar.Game;
+
+internal static class GameLog
+{
+    public static string Tag = "[VRoidAvatar]";
+}
+
+/// <summary>One property of a game class as its type information describes it.</summary>
+internal sealed class PropInfo
+{
+    public string Name = "";
+    public PropType Type;
+    public bool IsProperty, IsArray;
+    /// <summary>Field offset for plain variables (-1 for getter/setter properties).</summary>
+    public long Offset = -1;
+    public nint Getter, Setter, GetCount;
+}
+
+/// <summary>
+/// Reads and writes game objects through the engine's own run-time type information (the same names the
+/// game's editor uses), instead of hard-coded offsets: a game patch that moves a field does not break it.
+/// Property lists are built once per class and cached.
+/// </summary>
+internal static unsafe class Reflect
+{
+    private static readonly Dictionary<nint, Dictionary<string, PropInfo>> Cache = new();
+    private static readonly object Lock = new();
+
+    public static string ClassName(MtObject o)
+    {
+        try { return o.GetDti()?.Name ?? "?"; } catch { return "?"; }
+    }
+
+    /// <summary>The properties of an object's class (by name). Variables are described by offset.</summary>
+    public static Dictionary<string, PropInfo> Describe(MtObject o)
+    {
+        var dti = o.GetDti();
+        nint key = dti?.Instance ?? *(nint*)o.Instance;
+        lock (Lock)
+        {
+            if (Cache.TryGetValue(key, out var known)) return known;
+            var map = new Dictionary<string, PropInfo>();
+            try
+            {
+                var list = o.GetProperties();
+                foreach (var p in list)
+                {
+                    var info = new PropInfo
+                    {
+                        Name = p.Name, Type = p.Type, IsProperty = p.IsProperty, IsArray = p.IsArray,
+                        Getter = p.Get, Setter = p.Set, GetCount = p.GetCount,
+                    };
+                    if (!p.IsProperty)
+                    {
+                        // plain variables point straight at the field of this object
+                        long off = p.Get - o.Instance;
+                        info.Offset = off >= 0 && off < 0x100000 ? off : -1;
+                    }
+                    map.TryAdd(info.Name, info);
+                }
+                list.Destroy(true);
+            }
+            catch (Exception e)
+            {
+                Log.Warn($"{GameLog.Tag} could not read the properties of {ClassName(o)}: {e.Message}");
+            }
+            Cache[key] = map;
+            return map;
+        }
+    }
+
+    public static PropInfo? Find(MtObject o, string name) => Describe(o).GetValueOrDefault(name);
+
+    public static bool TryOffset(MtObject o, string name, out long offset)
+    {
+        offset = Find(o, name)?.Offset ?? -1;
+        return offset >= 0;
+    }
+
+    public static bool TryGetFloat(MtObject o, string name, out float value)
+    {
+        value = 0;
+        var p = Find(o, name);
+        if (p == null || p.Type != PropType.F32) return false;
+        if (p.Offset >= 0) { value = o.Get<float>((nint)p.Offset); return float.IsFinite(value); }
+        if (p.IsProperty && !p.IsArray && p.Getter != 0)
+        {
+            value = ((delegate* unmanaged<nint, float>)p.Getter)(o.Instance);
+            return float.IsFinite(value);
+        }
+        return false;
+    }
+
+    public static bool TrySetFloat(MtObject o, string name, float value)
+    {
+        var p = Find(o, name);
+        if (p == null || p.Type != PropType.F32) return false;
+        if (p.Offset >= 0) { o.Set((nint)p.Offset, value); return true; }
+        if (p.IsProperty && !p.IsArray && p.Setter != 0)
+        {
+            ((delegate* unmanaged<nint, float, void>)p.Setter)(o.Instance, value);
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Pointer-valued property (classref / custom / class): getter(this) or field.</summary>
+    public static nint GetPointer(MtObject o, string name)
+    {
+        var p = Find(o, name);
+        if (p == null) return 0;
+        if (p.Offset >= 0) return o.Get<nint>((nint)p.Offset);
+        if (p.IsProperty && !p.IsArray && p.Getter != 0) return ((delegate* unmanaged<nint, nint>)p.Getter)(o.Instance);
+        return 0;
+    }
+
+    public static bool SetPointer(MtObject o, string name, nint value)
+    {
+        var p = Find(o, name);
+        if (p == null) return false;
+        if (p.IsProperty && p.Setter != 0) { ((delegate* unmanaged<nint, nint, void>)p.Setter)(o.Instance, value); return true; }
+        if (p.Offset >= 0) { o.Set((nint)p.Offset, value); return true; }
+        return false;
+    }
+
+    public static uint GetU32(MtObject o, string name, uint fallback = uint.MaxValue)
+    {
+        var p = Find(o, name);
+        if (p == null) return fallback;
+        if (p.Offset >= 0) return o.Get<uint>((nint)p.Offset);
+        if (p.IsProperty && !p.IsArray && p.Getter != 0) return ((delegate* unmanaged<nint, uint>)p.Getter)(o.Instance);
+        return fallback;
+    }
+
+    /// <summary>Count and element getter of a dynamic array property.</summary>
+    public static int ArrayCount(MtObject o, PropInfo p)
+    {
+        if (!p.IsArray || p.GetCount == 0) return 0;
+        if (p.IsProperty) return (int)Math.Min(((delegate* unmanaged<nint, uint>)p.GetCount)(o.Instance), 4096u);
+        return (int)Math.Min((ulong)p.GetCount, 4096ul);
+    }
+
+    public static nint ArrayPointer(MtObject o, PropInfo p, int index)
+    {
+        if (p.IsProperty && p.Getter != 0) return ((delegate* unmanaged<nint, uint, nint>)p.Getter)(o.Instance, (uint)index);
+        return 0;
+    }
+
+    /// <summary>Every float property whose name contains one of the words (for wetness / snow probing).</summary>
+    public static IEnumerable<(string Name, float Value)> FloatsNamed(MtObject o, params string[] words)
+    {
+        foreach (var p in Describe(o).Values)
+        {
+            if (p.Type != PropType.F32 || p.IsArray) continue;
+            if (!words.Any(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase))) continue;
+            if (TryGetFloat(o, p.Name, out var v)) yield return (p.Name, v);
+        }
+    }
+
+    public static bool IsReadable(nint p) => p > 0x10000 && p < 0x7FFF_FFFF_FFFF && (p & 7) == 0;
+
+    public static bool Finite(Matrix4x4 m) =>
+        float.IsFinite(m.M11) && float.IsFinite(m.M22) && float.IsFinite(m.M33) && float.IsFinite(m.M41) && float.IsFinite(m.M42) && float.IsFinite(m.M43);
+}

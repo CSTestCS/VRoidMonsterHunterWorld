@@ -1,0 +1,262 @@
+using System.Numerics;
+using ImGuiNET;
+using SharpPluginLoader.Core;
+using SharpPluginLoader.Core.Components;
+using SharpPluginLoader.Core.Entities;
+using SharpPluginLoader.Core.IO;
+using SharpPluginLoader.Core.Resources;
+using VRoidAvatar.Conversion;
+using VRoidAvatar.Game;
+using VRoidAvatar.Gltf;
+
+namespace VRoidAvatar.Native;
+
+/// <summary>
+/// VRoid Avatar (native model) for Monster Hunter: World. Shows a VRM avatar in place of the local player's
+/// hunter as an extra game model: the avatar keeps its own proportions, is scaled to the hunter's height and
+/// copies the hunter's animation every frame. Its materials are copies of the hunter's own game materials, so
+/// the game lights and shadows it and makes it wet in water and rain. Everything happens on this PC only:
+/// no game file is replaced, nothing is sent over the network and nothing is saved to the save data.
+/// </summary>
+public sealed class NativePlugin : IPlugin
+{
+    public string Name => "VRoid Avatar (native model)";
+    public string Author => "VRoid Avatar contributors";
+
+    private const string OutputRoot = "vroid";
+    private readonly ModPaths _paths = new("VRoidAvatarNative");
+    private AvatarSettings _settings = new();
+    private TemplateStore _store = null!;
+    private ResourceCapture _capture = null!;
+    private readonly HunterTracker _hunter = new();
+    private readonly HunterParts _parts = new();
+    private readonly WeatherState _weather = new();
+
+    private string[] _avatarFiles = Array.Empty<string>();
+    private List<VrmMaterial> _materials = new();
+    private Task<NativeBuildResult>? _build;
+    private NativeBuildResult? _built;
+    private AvatarUnit? _unit;
+    private string _status = "Pick an avatar";
+    private readonly List<string> _log = new();
+    private bool _wantBuild;
+    private bool _dirty;
+    private DateTime _lastChange;
+    private Key _toggleKey = Key.F7;
+    private bool _animatedThisFrame;
+    private int _spawnFailures;
+
+    public PluginData Initialize() => new() { ImGuiWrappedInTreeNode = true };
+
+    public void OnLoad()
+    {
+        GameLog.Tag = "[VRoidAvatar native]";
+        Directory.CreateDirectory(_paths.AvatarDir);
+        _settings = AvatarSettings.Load(_paths.SettingsPath);
+        _store = new TemplateStore(Path.Combine(_paths.CacheDir, "templates"));
+        _capture = new ResourceCapture(_store);
+        if (!Enum.TryParse(_settings.ToggleKey, true, out _toggleKey)) _toggleKey = Key.F7;
+        _avatarFiles = _paths.ScanAvatars();
+        if (_settings.Avatar.Length == 0 && _avatarFiles.Length > 0) _settings.Avatar = _avatarFiles[0];
+        CleanOldBuilds();
+        LoadMaterialList();
+        _wantBuild = _settings.Avatar.Length > 0;
+        if (File.Exists(Path.Combine(_paths.PluginDir, "..", "VRoidAvatarOverlay", "VRoidAvatarOverlay.dll")))
+            Log.Warn($"{GameLog.Tag} the custom-renderer version is installed too; use only one of the two mods");
+        Log.Info($"{GameLog.Tag} loaded; {_store.Count} captured hunter files, {_avatarFiles.Length} avatars");
+    }
+
+    public void OnUnload()
+    {
+        _parts.RestoreAll();
+        _unit?.Retire();
+        _capture?.Dispose();
+    }
+
+    // capture only: the path is never changed
+    public void OnPreResourceLoad(MtDti dti, ref string path, ref LoadFlags flags) => _capture.Prepare(dti);
+
+    public void OnUpdate(float deltaTime)
+    {
+        if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
+        if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
+
+        _unit?.CheckOverride();
+        _hunter.Update();
+        FinishBuild();
+        if (_wantBuild && _build == null && _hunter.Valid && HasTemplates()) StartBuild();
+
+        bool show = _settings.Enabled && _hunter.Valid;
+        if (_unit != null && _unit.Unit == null && show && _hunter.Player != null && _spawnFailures < 3)
+        {
+            if (!_unit.Create(_hunter.Player)) { _spawnFailures++; _status = _unit.Status; }
+            else _parts.Exclude(_unit.Unit!.Instance);
+        }
+        if (_hunter.Player != null) CoordMatrix.Probe(_hunter.Player, _hunter.Position, _hunter.Rotation, _hunter.Scale);
+        _unit?.SetVisible(show);
+        _parts.Update(_hunter.Player, _settings, show && _unit?.Unit != null);
+        _weather.Update(_settings, _parts, deltaTime);
+        // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
+        // avatar in place when that event does not fire (cutscenes, menus)
+        if (show && !_animatedThisFrame) _unit?.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
+        _animatedThisFrame = false;
+    }
+
+    public void OnEntityAnimationUpdate(Entity entity, AnimationId currentAnimation, float deltaTime)
+    {
+        if (_unit?.Unit == null || !_settings.Enabled || _hunter.Player == null || entity.Instance != _hunter.Player.Instance) return;
+        if (!_hunter.Update()) return;
+        _unit.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
+        _animatedThisFrame = true;
+    }
+
+    // ---- building ------------------------------------------------------------------------------
+
+    private bool HasTemplates() =>
+        _store.WithExtension(".mod3").Any(kv => kv.Key.StartsWith("pl\\")) && _store.WithExtension(".mrl3").Any(kv => kv.Key.StartsWith("pl\\"));
+
+    private void StartBuild()
+    {
+        _wantBuild = false;
+        if (_settings.Avatar.Length == 0) { _status = "Pick an avatar"; return; }
+        var settings = _settings.Clone();
+        string avatar = settings.Avatar;
+        string stamp = DateTime.Now.ToString("HHmmss");
+        _status = $"Building {avatar}...";
+        _log.Clear();
+        _build = Task.Run(() =>
+        {
+            var req = new NativeBuildRequest
+            {
+                Vrm = File.ReadAllBytes(Path.Combine(_paths.AvatarDir, avatar)),
+                AvatarKey = avatar,
+                Store = _store,
+                Settings = settings,
+                // a new folder per build: the game caches loaded files by path
+                OutputFolder = $"{OutputRoot}\\{stamp}",
+                Progress = m => _status = m,
+            };
+            var result = NativeModelBuilder.Build(req);
+            foreach (var (path, data) in result.Files)
+            {
+                var file = GameFile(path);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllBytes(file, data);
+            }
+            return result;
+        });
+    }
+
+    private void FinishBuild()
+    {
+        if (_build is not { IsCompleted: true } b) return;
+        _build = null;
+        if (b.IsFaulted)
+        {
+            var e = b.Exception!.GetBaseException();
+            _status = "Build failed: " + e.Message;
+            Log.Error($"{GameLog.Tag} build failed: {e}");
+            return;
+        }
+        _built = b.Result;
+        _log.Clear();
+        _log.AddRange(_built.Log);
+        _unit?.Retire();
+        _parts.RestoreAll();
+        _unit = new AvatarUnit(_built.Rig!, _built.ModelPath);
+        _spawnFailures = 0;
+        _status = $"Built {_built.Title}: {_built.Vertices} vertices, {_built.Bones} bones";
+    }
+
+    private static string GameFile(string gamePath) => Path.Combine("nativePC", gamePath.Replace('\\', Path.DirectorySeparatorChar));
+
+    /// <summary>Removes avatar models built in earlier sessions (they are regenerated on demand).</summary>
+    private static void CleanOldBuilds()
+    {
+        try
+        {
+            var root = Path.Combine("nativePC", OutputRoot);
+            if (!Directory.Exists(root)) return;
+            foreach (var dir in Directory.GetDirectories(root))
+                try { Directory.Delete(dir, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+        catch (Exception) { }
+    }
+
+    private void LoadMaterialList()
+    {
+        _materials = new();
+        try
+        {
+            var path = Path.Combine(_paths.AvatarDir, _settings.Avatar);
+            if (_settings.Avatar.Length > 0 && File.Exists(path)) _materials = VrmModel.Load(File.ReadAllBytes(path)).Materials;
+        }
+        catch (Exception e) { _status = "Could not read the avatar: " + e.Message; }
+    }
+
+    // ---- menu ----------------------------------------------------------------------------------
+
+    public void OnImGuiRender()
+    {
+        bool changed = false, rebuild = false;
+        bool enabled = _settings.Enabled;
+        if (ImGui.Checkbox($"Show avatar (toggle: {_toggleKey})", ref enabled)) { _settings.Enabled = enabled; changed = true; }
+
+        if (SharedUi.AvatarPicker(_settings, _avatarFiles, _paths.AvatarDir, out bool reload)) changed = true;
+        if (reload)
+        {
+            _avatarFiles = _paths.ScanAvatars();
+            LoadMaterialList();
+            rebuild = true;
+        }
+        ImGui.SameLine();
+        bool building = _build != null;
+        if (building) ImGui.BeginDisabled();
+        if (ImGui.Button("Apply changes (rebuild)")) rebuild = true;
+        if (building) ImGui.EndDisabled();
+        ImGui.TextWrapped(_status);
+
+        if (SharedUi.Size(_settings, "Size changes apply after \"Apply changes\"; the offsets apply at once.")) changed = true;
+        if (SharedUi.Materials(_settings, _settings.Avatar, _materials,
+                "Each part borrows a material from your hunter (armour, skin or hair shader), so the game lights it and makes it wet in water and rain. Changes apply after \"Apply changes\".",
+                emissive: true)) changed = true;
+        if (SharedUi.Physics(_settings, $"{_unit?.Springs.JointCount ?? 0} physics joints, {_unit?.Springs.ColliderCount ?? 0} colliders")) changed = true;
+        if (SharedUi.Weather(_settings, _parts, _weather.Wet, _weather.Snow)) changed = true;
+        if (_unit != null && !_unit.WetRateWritable)
+            ImGui.TextDisabled("(this model class has no wetness value; the borrowed materials still get the game's rain wetness)");
+        if (SharedUi.Parts(_settings, _parts)) changed = true;
+
+        if (ImGui.TreeNode("Troubleshooting"))
+        {
+            ImGui.TextWrapped("Status");
+            ImGui.Text($"  Hunter: {_hunter.Status}");
+            ImGui.Text($"  Captured hunter files: {_store.Count}{(HasTemplates() ? "" : " (enter a hub or area once so the hunter's files load)")}");
+            ImGui.Text($"  Avatar model: {_unit?.Status ?? "not built"}{(_unit?.UnitClass is { Length: > 0 } c ? $" [{c}]" : "")}");
+            if (_unit != null)
+            {
+                ImGui.Text($"  Scale: {_unit.Rig.Scale:0.###}, hip ratio {_unit.Rig.HipRatio:0.###}");
+                ImGui.Text($"  Model world matrix: {(CoordMatrix.Offset >= 0 ? $"0x{CoordMatrix.Offset:X}" : "not found")}");
+                if (ImGui.TreeNode("Bone mapping"))
+                {
+                    foreach (var b in _unit.Rig.Bones.Where(b => b.Humanoid != null))
+                        ImGui.TextDisabled($"{b.Humanoid} ({b.Name}) = {(b.Function >= 0 ? "hunter bone " + b.Function : "follows its parent")}");
+                    ImGui.TreePop();
+                }
+            }
+            if (_log.Count > 0 && ImGui.TreeNode("Build log"))
+            {
+                SharedUi.Lines(_log.TakeLast(40));
+                ImGui.TreePop();
+            }
+            ImGui.TreePop();
+        }
+
+        if (changed) { _dirty = true; _lastChange = DateTime.Now; }
+        if (rebuild && _build == null)
+        {
+            _settings.Save(_paths.SettingsPath);
+            _wantBuild = true;
+            if (!_hunter.Valid || !HasTemplates()) _status = "Waiting for the hunter to load (enter a hub or area)";
+        }
+    }
+}

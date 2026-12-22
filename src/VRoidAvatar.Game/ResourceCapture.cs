@@ -5,7 +5,7 @@ using SharpPluginLoader.Core.Memory;
 using SharpPluginLoader.Core.Resources;
 using VRoidAvatar.Conversion;
 
-namespace VRoidAvatar.Plugin;
+namespace VRoidAvatar.Game;
 
 /// <summary>
 /// Copies the raw bytes of the hunter's own game files (models, materials, a few textures, physics) as the game
@@ -16,7 +16,7 @@ internal sealed unsafe class ResourceCapture
 {
     private delegate bool LoadFromDelegate(nint resource, nint stream);
 
-    public static readonly string[] Extensions = { "mod3", "mrl3", "tex", "ctc", "ccl" };
+    public string[] Extensions = { "mod3", "mrl3", "tex" };
 
     private readonly TemplateStore _store;
     private readonly ConcurrentDictionary<uint, string> _extensionOfDti = new();
@@ -58,14 +58,14 @@ internal sealed unsafe class ResourceCapture
                         var hookRef = new StrongBox<Hook<LoadFromDelegate>>();
                         hookRef.Value = Hook.Create<LoadFromDelegate>(loadFrom, (r, s) => LoadFromHook(hookRef.Value!, r, s));
                         _hooks[loadFrom] = hookRef.Value;
-                        Log.Info($"[VRoidAvatar] capturing {dti.Name} (.{ext})");
+                        Log.Info($"{GameLog.Tag} capturing {dti.Name} (.{ext})");
                     }
                 }
                 probe.Destroy(true);
             }
             catch (Exception e)
             {
-                Log.Warn($"[VRoidAvatar] could not inspect resource class {dti.Name}: {e.Message}");
+                Log.Warn($"{GameLog.Tag} could not inspect resource class {dti.Name}: {e.Message}");
             }
             _extensionOfDti[dti.Id] = ext;
         }
@@ -102,7 +102,7 @@ internal sealed unsafe class ResourceCapture
                 var pinned = GC.AllocateArray<byte>(data.Length, pinned: true);
                 data.CopyTo(pinned, 0);
                 var mem = MtMemoryStream.Create(pinned);
-                if (mem == null) { Log.Error("[VRoidAvatar] MtMemoryStream unavailable; capture disabled"); Enabled = false; return false; }
+                if (mem == null) { Log.Error($"{GameLog.Tag} MtMemoryStream unavailable; capture disabled"); Enabled = false; return false; }
                 bool ok = hook.Original(resource, mem.Instance);
                 _ = Task.Run(() => Store(path, ext, data));
                 GC.KeepAlive(pinned);
@@ -111,7 +111,7 @@ internal sealed unsafe class ResourceCapture
         }
         catch (Exception e)
         {
-            Log.Warn($"[VRoidAvatar] capture of {path} failed: {e.Message}");
+            Log.Warn($"{GameLog.Tag} capture of {path} failed: {e.Message}");
             data = null;
         }
         bool result = hook.Original(resource, stream);

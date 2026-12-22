@@ -1,17 +1,22 @@
+using System.Numerics;
+using VRoidAvatar.Animation;
 using VRoidAvatar.Conversion;
 using VRoidAvatar.Diagnostics;
+using VRoidAvatar.Gltf;
 using VRoidAvatar.Imaging;
 using VRoidAvatar.MtFormats;
 
-// Command line companion to the plugin: builds an avatar outside the game from captured templates,
-// inspects game files and renders previews of a fit.
+// Command line companion to the mods: builds the native-model files outside the game from captured hunter
+// files, renders previews of the avatar posed by the hunter's skeleton, and inspects game files.
 static int Usage()
 {
     Console.WriteLine("""
-        vroid-mhw build <avatar.vrm> --templates <folder> --out <nativePC folder> [--body <game path>] [--settings settings.json]
-            Converts a VRM using templates the plugin captured (plugins\CSharp\VRoidAvatar\templates).
-        vroid-mhw preview <avatar.vrm> [--templates <folder>] --png <file>
-            Fits the VRM (to the captured hunter, or a stand-in skeleton without --templates) and renders it.
+        vroid-mhw build <avatar.vrm> --templates <folder> --out <nativePC folder> [--settings settings.json]
+            Builds the native-model mod's files from hunter files the plugin captured
+            (plugins\CSharp\VRoidAvatarNative\cache\templates).
+        vroid-mhw preview <avatar.vrm> [--templates <folder>] [--pose rest|test] --png <file>
+            Fits the VRM (its own proportions, scaled to the hunter's height) and renders it posed by the hunter
+            (captured skeleton, or a stand-in without --templates). "test" raises the left arm and bends the right knee.
         vroid-mhw inspect <file.mod3|file.mrl3|file.tex|file.ctc|file.ccl>
         """);
     return 1;
@@ -29,38 +34,60 @@ try
     switch (args[0])
     {
         case "build":
+        {
+            var templates = Opt(args, "--templates");
+            var store = templates != null ? new TemplateStore(templates) : SyntheticTemplates.Create();
+            var settings = Opt(args, "--settings") is { } sp ? AvatarSettings.Load(sp) : new AvatarSettings();
+            var res = NativeModelBuilder.Build(new NativeBuildRequest
+            {
+                Vrm = File.ReadAllBytes(args[1]), AvatarKey = Path.GetFileName(args[1]), Store = store, Settings = settings,
+                Progress = m => Console.WriteLine("  " + m),
+            });
+            foreach (var l in res.Log) Console.WriteLine(l);
+            var outDir = Opt(args, "--out") ?? throw new ArgumentException("--out is required");
+            foreach (var (path, data) in res.Files)
+            {
+                var full = Path.Combine(outDir, path.Replace('\\', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllBytes(full, data);
+            }
+            Console.WriteLine($"Wrote {res.Files.Count} files to {outDir}");
+            return 0;
+        }
         case "preview":
         {
             var templates = Opt(args, "--templates");
             var store = templates != null ? new TemplateStore(templates) : SyntheticTemplates.Create();
             var settings = Opt(args, "--settings") is { } sp ? AvatarSettings.Load(sp) : new AvatarSettings();
-            var parts = templates == null ? SyntheticTemplates.PlayerParts : new Dictionary<string, string>();
-            if (Opt(args, "--body") is { } body) parts["body"] = TemplateStore.StripExtension(TemplateStore.Normalize(body));
-            var req = new BuildRequest
+            var (skeleton, _) = NativeModelBuilder.HunterRest(store);
+            var rest = HunterPose.FromSkeleton(skeleton);
+            var vrm = VrmModel.Load(File.ReadAllBytes(args[1]));
+            var rig = new AvatarRig(vrm, rest, new RigOptions { SizeScale = settings.SizeScale, HeightOffset = settings.HeightOffset });
+            foreach (var l in rig.Notes) Console.WriteLine(l);
+            var pose = Opt(args, "--pose") == "test"
+                ? PoseTools.Rotate(skeleton, rest, (6, Quaternion.CreateFromAxisAngle(rig.HunterForward, 1.2f)), (19, Quaternion.CreateFromAxisAngle(rig.HunterLeft, 1.0f)))
+                : rest;
+            var r = new Quaternion[rig.Bones.Count];
+            var p = new Vector3[rig.Bones.Count];
+            rig.Pose(pose, r, p);
+            var inv = rig.InverseBind();
+            var skin = new Matrix4x4[rig.Bones.Count];
+            for (int i = 0; i < skin.Length; i++) skin[i] = inv[i] * AvatarRig.Compose(r[i], p[i]);
+            var mesh = AvatarMesh.Build(rig);
+            var meshes = new List<(Vector3[], int[])>();
+            foreach (var sm in mesh.Submeshes)
             {
-                Vrm = File.ReadAllBytes(args[1]), AvatarKey = Path.GetFileName(args[1]), Store = store, Settings = settings,
-                PlayerParts = parts, Progress = m => Console.WriteLine("  " + m),
-            };
-            var res = AvatarBuilder.Build(req);
-            foreach (var l in res.Log) Console.WriteLine(l);
-            if (args[0] == "build")
-            {
-                var outDir = Opt(args, "--out") ?? throw new ArgumentException("--out is required");
-                foreach (var (path, data) in res.Files)
-                {
-                    var full = Path.Combine(outDir, path.Replace('\\', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                    File.WriteAllBytes(full, data);
-                }
-                Console.WriteLine($"Wrote {res.Files.Count} files to {outDir}");
+                var pos = new Vector3[sm.Positions.Length];
+                var nrm = new Vector3[sm.Positions.Length];
+                AvatarMesh.Skin(sm, skin, pos, nrm);
+                meshes.Add((pos, sm.Indices));
             }
-            else
-            {
-                var png = Opt(args, "--png") ?? "preview.png";
-                var model = Mod3File.Read(res.Files.First(f => f.Key.EndsWith("body.mod3")).Value);
-                File.WriteAllBytes(png, PngEncoder.Encode(Preview.Render(model)));
-                Console.WriteLine($"Preview written to {png}");
-            }
+            // avatar bones (white / blue for physics) and the hunter's joints next to it, for comparison
+            var dots = rig.Bones.Select(b => (p[b.Index], b.Spring)).ToList();
+            var png = Opt(args, "--png") ?? "preview.png";
+            File.WriteAllBytes(png, PngEncoder.Encode(Preview.Render(meshes, dots)));
+            Console.WriteLine($"{mesh.VertexCount} vertices, {mesh.TriangleCount} triangles, {rig.Bones.Count} bones, scale {rig.Scale:0.###}, hip ratio {rig.HipRatio:0.###}");
+            Console.WriteLine($"Preview written to {png}");
             return 0;
         }
         case "inspect":

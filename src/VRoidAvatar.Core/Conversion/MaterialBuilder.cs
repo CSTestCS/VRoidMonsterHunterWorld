@@ -240,7 +240,7 @@ public sealed class MaterialBuilder
 
     // ---- texture generation ------------------------------------------------------------------
 
-    private static RgbaImage Fit(RgbaImage img, int maxSize)
+    public static RgbaImage Fit(RgbaImage img, int maxSize)
     {
         int w = Math.Min(FloorPow2(img.Width), maxSize), h = Math.Min(FloorPow2(img.Height), maxSize);
         w = Math.Max(w, 4); h = Math.Max(h, 4);

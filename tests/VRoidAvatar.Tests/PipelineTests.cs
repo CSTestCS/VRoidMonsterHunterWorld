@@ -1,4 +1,5 @@
 using System.Numerics;
+using VRoidAvatar.Animation;
 using VRoidAvatar.Conversion;
 using VRoidAvatar.Diagnostics;
 using VRoidAvatar.Gltf;
@@ -8,16 +9,77 @@ using Xunit;
 
 namespace VRoidAvatar.Tests;
 
-public class PipelineTests
+/// <summary>A hunter skeleton that can be posed (forward kinematics by bone function id).</summary>
+internal sealed class TestHunter
 {
-    private static BuildResult Build(AvatarSettings? settings = null, byte[]? vrm = null) => AvatarBuilder.Build(new BuildRequest
+    public readonly HunterSkeleton Skeleton;
+    public readonly HunterPose Rest;
+
+    public TestHunter(Func<int, Quaternion>? frame = null)
     {
-        Vrm = vrm ?? MiniVrm.Create(),
-        AvatarKey = "Mini Avatar.vrm",
-        Store = SyntheticTemplates.Create(),
-        Settings = settings ?? new AvatarSettings(),
-        PlayerParts = SyntheticTemplates.PlayerParts,
-    });
+        Skeleton = HunterSkeleton.Merge(new[] { SyntheticTemplates.BodyModel() });
+        if (frame != null)
+            foreach (var b in Skeleton.Bones)
+            {
+                // the same positions with arbitrary joint orientations (the game's joints are not axis aligned)
+                var m = Matrix4x4.CreateFromQuaternion(frame(b.Function));
+                m.Translation = b.World.Translation;
+                b.World = m;
+            }
+        Rest = HunterPose.FromSkeleton(Skeleton);
+    }
+
+    /// <summary>Rotates bones (world-space delta about their joint) and carries their descendants along.</summary>
+    public HunterPose Pose(params (int Function, Quaternion Delta)[] rotations)
+    {
+        var pose = Rest.Clone();
+        foreach (var (f, delta) in rotations)
+        {
+            var pivot = pose.Position[f];
+            foreach (var b in Skeleton.Bones)
+            {
+                if (!IsSelfOrDescendant(b.Function, f)) continue;
+                pose.Set(b.Function, Quaternion.Concatenate(pose.Rotation[b.Function], delta),
+                    pivot + Vector3.Transform(pose.Position[b.Function] - pivot, delta));
+            }
+        }
+        return pose;
+    }
+
+    public HunterPose Translate(int function, Vector3 by)
+    {
+        var pose = Rest.Clone();
+        foreach (var b in Skeleton.Bones)
+            if (IsSelfOrDescendant(b.Function, function)) pose.Set(b.Function, pose.Rotation[b.Function], pose.Position[b.Function] + by);
+        return pose;
+    }
+
+    private bool IsSelfOrDescendant(int function, int ancestor)
+    {
+        int i = Skeleton.IndexOf(function);
+        while (i >= 0)
+        {
+            if (Skeleton.Bones[i].Function == ancestor) return true;
+            i = Skeleton.Bones[i].Parent;
+        }
+        return false;
+    }
+}
+
+public class RigTests
+{
+    private static AvatarRig Rig(TestHunter? hunter = null, RigOptions? options = null, byte[]? vrm = null) =>
+        new(VrmModel.Load(vrm ?? MiniVrm.Create()), (hunter ?? new TestHunter()).Rest, options);
+
+    private static Vector3 BonePos(AvatarRig rig, Vector3[] pos, string humanoid) => pos[rig.Bones.First(b => b.Humanoid == humanoid).Index];
+
+    private static (Quaternion[] R, Vector3[] P) Pose(AvatarRig rig, HunterPose pose)
+    {
+        var r = new Quaternion[rig.Bones.Count];
+        var p = new Vector3[rig.Bones.Count];
+        rig.Pose(pose, r, p);
+        return (r, p);
+    }
 
     [Fact]
     public void MiniVrmLoads()
@@ -31,79 +93,214 @@ public class PipelineTests
     }
 
     [Fact]
-    public void BuildsAllFiles()
+    public void ScaledUniformlyToTheHuntersHeight()
     {
-        var r = Build();
-        Assert.Contains(@"vroid\mini_avatar\body.mod3", r.Files.Keys);
-        Assert.Contains(@"vroid\mini_avatar\body.mrl3", r.Files.Keys);
-        Assert.Contains(@"vroid\mini_avatar\body.ctc", r.Files.Keys);
-        Assert.Contains(@"vroid\mini_avatar\body.ccl", r.Files.Keys);
-        Assert.Contains(@"vroid\mini_avatar\empty.mod3", r.Files.Keys);
-        Assert.Contains(@"vroid\mini_avatar\tex\vroid_00_BML.tex", r.Files.Keys);
-        Assert.Equal(@"vroid\mini_avatar\body", r.PartModels["body"]);
-        Assert.Equal(@"vroid\mini_avatar\empty", r.PartModels["helm"]);
-        Assert.Equal(1, r.PhysicsChains);
+        var hunter = new TestHunter();
+        var rig = Rig(hunter);
+        // head above the feet: the same as the hunter's
+        var rest = rig.Bones.ToDictionary(b => b.Humanoid ?? b.Name, b => b.RestPosition);
+        float avatarHead = rest["head"].Y - (rest["leftFoot"].Y + rest["rightFoot"].Y) / 2;
+        float hunterHead = hunter.Rest.Position[4].Y - (hunter.Rest.Position[16].Y + hunter.Rest.Position[20].Y) / 2;
+        Assert.Equal(hunterHead, avatarHead, 2);
+        // one scale for everything: the avatar's arm/leg ratio is its own, not the hunter's
+        var vrm = VrmModel.Load(MiniVrm.Create());
+        float vrmArm = Vector3.Distance(vrm.Nodes[vrm.Bone("leftUpperArm")].WorldPosition, vrm.Nodes[vrm.Bone("leftLowerArm")].WorldPosition);
+        float vrmLeg = Vector3.Distance(vrm.Nodes[vrm.Bone("leftUpperLeg")].WorldPosition, vrm.Nodes[vrm.Bone("leftLowerLeg")].WorldPosition);
+        float arm = Vector3.Distance(rest["leftUpperArm"], rest["leftLowerArm"]);
+        float leg = Vector3.Distance(rest["leftUpperLeg"], rest["leftLowerLeg"]);
+        Assert.Equal(vrmArm * rig.Scale, arm, 2);
+        Assert.Equal(vrmLeg * rig.Scale, leg, 2);
+        Assert.Equal(vrmArm / vrmLeg, arm / leg, 3);
     }
 
     [Fact]
-    public void ModelKeepsTheHunterSkeleton()
+    public void SizeOptionScalesTheWholeAvatar()
+    {
+        var a = Rig();
+        var b = Rig(options: new RigOptions { SizeScale = 0.8f });
+        Assert.Equal(a.Scale * 0.8f, b.Scale, 3);
+    }
+
+    [Fact]
+    public void HunterRestPosePointsTheLimbsLikeTheHunter()
+    {
+        // the VRM is in a T pose, the hunter in an A pose: at the hunter's rest pose the avatar's arms hang the same way
+        var hunter = new TestHunter();
+        var rig = Rig(hunter);
+        var (_, p) = Pose(rig, hunter.Rest);
+        var avatarArm = Vector3.Normalize(BonePos(rig, p, "leftLowerArm") - BonePos(rig, p, "leftUpperArm"));
+        var hunterArm = Vector3.Normalize(hunter.Rest.Position[7] - hunter.Rest.Position[6]);
+        Assert.True(Vector3.Dot(avatarArm, hunterArm) > 0.999f, $"{avatarArm} vs {hunterArm}");
+        // ...while keeping its own arm length
+        float len = Vector3.Distance(BonePos(rig, p, "leftLowerArm"), BonePos(rig, p, "leftUpperArm"));
+        float own = Vector3.Distance(rig.Bones.First(b => b.Humanoid == "leftLowerArm").RestPosition, rig.Bones.First(b => b.Humanoid == "leftUpperArm").RestPosition);
+        Assert.Equal(own, len, 3);
+    }
+
+    [Fact]
+    public void LeftStaysLeft()
+    {
+        var hunter = new TestHunter();
+        var rig = Rig(hunter);
+        var (_, p) = Pose(rig, hunter.Rest);
+        Assert.True(BonePos(rig, p, "leftHand").X > 10, "the avatar's left hand is on the hunter's left (+X)");
+        Assert.True(BonePos(rig, p, "rightHand").X < -10);
+        Assert.False(rig.SidesSwapped);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HunterRotationsTransfer(bool oddJointFrames)
+    {
+        // raise the hunter's left arm and bend its right knee; the avatar does the same
+        var rnd = new Random(7);
+        var hunter = oddJointFrames
+            ? new TestHunter(_ => Quaternion.Normalize(new Quaternion((float)rnd.NextDouble() - 0.5f, (float)rnd.NextDouble() - 0.5f, (float)rnd.NextDouble() - 0.5f, (float)rnd.NextDouble())))
+            : new TestHunter();
+        var rig = Rig(hunter);
+        var raise = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1.2f);
+        var bend = Quaternion.CreateFromAxisAngle(Vector3.UnitX, 1.0f);
+        var pose = hunter.Pose((6, raise), (19, bend));
+        var (_, p) = Pose(rig, pose);
+        foreach (var (a, b, fa, fb) in new[] { ("leftUpperArm", "leftLowerArm", 6, 7), ("leftLowerArm", "leftHand", 7, 8), ("rightLowerLeg", "rightFoot", 19, 20) })
+        {
+            var avatarDir = Vector3.Normalize(BonePos(rig, p, b) - BonePos(rig, p, a));
+            var hunterDir = Vector3.Normalize(pose.Position[fb] - pose.Position[fa]);
+            Assert.True(Vector3.Dot(avatarDir, hunterDir) > 0.999f, $"{a}: {avatarDir} vs {hunterDir}");
+        }
+    }
+
+    [Fact]
+    public void HipsMoveByTheLegRatio()
+    {
+        var hunter = new TestHunter();
+        var rig = Rig(hunter);
+        var (_, rest) = Pose(rig, hunter.Rest);
+        var (_, crouch) = Pose(rig, hunter.Translate(13, new Vector3(0, -20, 0)));
+        float drop = BonePos(rig, rest, "hips").Y - BonePos(rig, crouch, "hips").Y;
+        Assert.Equal(20 * rig.HipRatio, drop, 3);
+        Assert.InRange(rig.HipRatio, 0.5f, 2f);
+    }
+
+    [Fact]
+    public void SpringBonesSwingInTheWind()
+    {
+        var hunter = new TestHunter();
+        var rig = Rig(hunter);
+        var springs = new SpringBones(rig);
+        Assert.Equal(2, springs.JointCount);
+        var r = new Quaternion[rig.Bones.Count];
+        var p = new Vector3[rig.Bones.Count];
+        var tip = rig.Bones.First(b => b.Name == "hair3").Index;
+        rig.Pose(hunter.Rest, r, p);
+        float restTip = p[tip].X;
+        // a steady wind towards the hunter's left, no stiffness: the hair swings to the left
+        var s = new SpringSettings { Wind = 20, Stiffness = 0, Drag = 1 };
+        for (int i = 0; i < 120; i++)
+        {
+            rig.Pose(hunter.Rest, r, p);
+            springs.Update(r, p, Quaternion.Identity, Vector3.Zero, 1, 1 / 60f, s, Vector3.UnitX);
+        }
+        Assert.True(p[tip].X > restTip + 1, $"tip {p[tip].X} vs rest {restTip}");
+        // chain lengths are kept
+        var hair1 = rig.Bones.First(b => b.Name == "hair1").Index;
+        var hair2 = rig.Bones.First(b => b.Name == "hair2").Index;
+        float restLen = Vector3.Distance(rig.Bones[hair1].RestPosition, rig.Bones[hair2].RestPosition);
+        Assert.Equal(restLen, Vector3.Distance(p[hair1], p[hair2]), 2);
+    }
+
+    [Fact]
+    public void SpringChainsAreThinnedToFitTheBoneLimit()
+    {
+        var full = Rig();
+        var thin = Rig(options: new RigOptions { MaxBones = full.Bones.Count - 1 });
+        Assert.True(thin.Bones.Count < full.Bones.Count);
+        // every node still skins to a bone
+        Assert.All(thin.NodeBone, b => Assert.InRange(b, 0, thin.Bones.Count - 1));
+    }
+
+    [Fact]
+    public void SkinningAtRestReproducesTheMesh()
+    {
+        var rig = Rig();
+        var mesh = AvatarMesh.Build(rig);
+        var inv = rig.InverseBind();
+        var skin = new Matrix4x4[rig.Bones.Count];
+        for (int i = 0; i < skin.Length; i++) skin[i] = inv[i] * AvatarRig.Compose(rig.Bones[i].RestRotation, rig.Bones[i].RestPosition);
+        var sm = mesh.Submeshes[0];
+        var p = new Vector3[sm.Positions.Length];
+        var n = new Vector3[sm.Positions.Length];
+        AvatarMesh.Skin(sm, skin, p, n);
+        for (int v = 0; v < p.Length; v++) Assert.True(Vector3.Distance(p[v], sm.Positions[v]) < 1e-3f);
+    }
+}
+
+public class NativeModelTests
+{
+    private static NativeBuildResult Build(AvatarSettings? settings = null, byte[]? vrm = null) => NativeModelBuilder.Build(new NativeBuildRequest
+    {
+        Vrm = vrm ?? MiniVrm.Create(),
+        AvatarKey = "Mini Avatar.vrm",
+        Store = SyntheticTemplates.Create(),
+        Settings = settings ?? new AvatarSettings(),
+    });
+
+    [Fact]
+    public void BuildsModelMaterialsAndTextures()
     {
         var r = Build();
-        var hunter = SyntheticTemplates.BodyModel();
-        var m = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
-        foreach (var hb in hunter.Bones.Where(b => b.Function < 150))
+        Assert.Equal(@"vroid\mini_avatar\avatar", r.ModelPath);
+        Assert.Contains(@"vroid\mini_avatar\avatar.mod3", r.Files.Keys);
+        Assert.Contains(@"vroid\mini_avatar\avatar.mrl3", r.Files.Keys);
+        Assert.Contains(@"vroid\mini_avatar\tex\vroid_00_BML.tex", r.Files.Keys);
+        // no file of the game is replaced: everything is under the mod's own folder
+        Assert.All(r.Files.Keys, k => Assert.StartsWith(@"vroid\", k));
+    }
+
+    [Fact]
+    public void ModelHasTheAvatarsOwnSkeleton()
+    {
+        var r = Build();
+        var m = Mod3File.Read(r.Files[@"vroid\mini_avatar\avatar.mod3"]);
+        var rig = r.Rig!;
+        Assert.Equal(rig.Bones.Count, m.Bones.Count);
+        for (int i = 0; i < m.Bones.Count; i++)
         {
-            var b = m.ByFunction(hb.Function);
-            Assert.NotNull(b);
-            Assert.True(Vector3.Distance(hb.World.Translation, b!.World.Translation) < 1e-3f, $"bone {hb.Function} moved");
+            Assert.True(Vector3.Distance(m.Bones[i].World.Translation, rig.Bones[i].RestPosition) < 1e-2f, $"bone {i}");
+            Assert.Equal(rig.Bones[i].Parent, m.Bones[i].Parent == 255 ? -1 : m.Bones[i].Parent);
         }
-        // the armour's own physics bone is gone, the avatar's hair bones were added in the physics range
-        Assert.DoesNotContain(m.Bones, b => b.Function == 150 && Vector3.Distance(b.World.Translation, new Vector3(0, 160, -8)) < 1e-3f);
-        Assert.Contains(m.Bones, b => b.Function >= 150 && b.Function <= 246);
-        // every function id is unique and the bone map points at it
+        // humanoid bones carry the hunter's bone ids, all ids unique and mapped
+        Assert.Equal(6, m.Bones[rig.Bones.First(b => b.Humanoid == "leftUpperArm").Index].Function);
         Assert.Equal(m.Bones.Count, m.Bones.Select(b => b.Function).Distinct().Count());
         for (int i = 0; i < m.Bones.Count; i++) Assert.Equal(i, m.BoneMap[m.Bones[i].Function]);
     }
 
     [Fact]
-    public void VerticesLandOnTheirHunterBones()
+    public void VerticesAreSkinnedToTheirOwnBones()
     {
         var r = Build();
-        var m = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
-        Assert.NotEmpty(m.Meshes);
-        // each strip vertex sits on a joint; after the fit it must be near the hunter bone it is skinned to
-        // (a joint quad is 3 cm wide in the VRM; the scale is about 1.1, so allow a few units)
+        var m = Mod3File.Read(r.Files[@"vroid\mini_avatar\avatar.mod3"]);
+        var rig = r.Rig!;
         int checkedCount = 0;
         foreach (var part in m.Meshes)
             for (int v = 0; v < part.Positions.Length; v++)
             {
-                var bone = m.Bones[part.BoneIds[v * 4]];
-                if (bone.Function >= 150) continue;
-                if (bone.Function is 1 or 13 or 2 or 0) continue; // torso joints share positions loosely
-                float d = Vector3.Distance(part.Positions[v], bone.World.Translation);
-                Assert.True(d < 6f, $"vertex {v} is {d} units from bone {bone.Function}");
+                // each strip vertex of the mini VRM sits on the joint it is weighted to
+                var bone = rig.Bones[part.BoneIds[v * 4]];
+                float d = Vector3.Distance(part.Positions[v], bone.RestPosition);
+                Assert.True(d < 4f, $"vertex {v} is {d} units from {bone.Name}");
                 checkedCount++;
             }
         Assert.True(checkedCount > 20);
     }
 
     [Fact]
-    public void LeftStaysLeft()
-    {
-        var r = Build();
-        var m = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
-        // vertices skinned to the hunter's left hand (function 8) must be on the hunter's left (+X here)
-        var hand = m.Meshes.SelectMany(p => Enumerable.Range(0, p.Positions.Length).Where(v => m.Bones[p.BoneIds[v * 4]].Function == 8).Select(v => p.Positions[v])).ToList();
-        Assert.NotEmpty(hand);
-        Assert.All(hand, p => Assert.True(p.X > 20));
-    }
-
-    [Fact]
     public void MaterialsAreBorrowedFromTheGame()
     {
         var r = Build();
-        var mrl = Mrl3File.Read(r.Files[@"vroid\mini_avatar\body.mrl3"]);
-        var model = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
+        var mrl = Mrl3File.Read(r.Files[@"vroid\mini_avatar\avatar.mrl3"]);
+        var model = Mod3File.Read(r.Files[@"vroid\mini_avatar\avatar.mod3"]);
         Assert.Equal(model.Materials.Count, mrl.Materials.Count);
         var mat = mrl.Materials[0];
         Assert.Equal(JamCrc.Compute(model.Materials[0]), mat.NameHash);
@@ -112,7 +309,6 @@ public class PipelineTests
         Assert.True(mat.HasCBuffer("CBMhMaterialGlobal"));
         Assert.Equal(@"vroid\mini_avatar\tex\vroid_00_BML", mrl.TexturePath(mat.Texture("tAlbedoMap")!.TexIndex));
         Assert.Equal(@"vroid\mini_avatar\tex\vroid_00_NM", mrl.TexturePath(mat.Texture("tNormalMap")!.TexIndex));
-        Assert.Equal(@"vroid\mini_avatar\tex\vroid_00_RMT", mrl.TexturePath(mat.Texture("tRMTMap")!.TexIndex));
     }
 
     [Fact]
@@ -121,61 +317,64 @@ public class PipelineTests
         var s = new AvatarSettings();
         s.MaterialFor("Mini Avatar.vrm", "N00_000_00_Body_00_SKIN").Preset = SurfacePreset.Leather;
         var r = Build(s);
-        var mrl = Mrl3File.Read(r.Files[@"vroid\mini_avatar\body.mrl3"]);
+        var mrl = Mrl3File.Read(r.Files[@"vroid\mini_avatar\avatar.mrl3"]);
         Assert.True(mrl.Materials[0].HasCBuffer("CBMhMaterialPLLocal"));
-        Assert.NotNull(mrl.Materials[0].Texture("tEmissiveMap"));
     }
 
     [Fact]
-    public void PhysicsChainUsesNewBones()
+    public void FailsClearlyWithoutCapturedHunterFiles()
     {
-        var r = Build();
-        var ctc = CtcFile.Read(r.Files[@"vroid\mini_avatar\body.ctc"]);
-        var model = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
-        var chain = Assert.Single(ctc.Chains);
-        Assert.Equal(1, chain.Nodes[0].FixedEnd);
-        Assert.All(chain.Nodes, n => Assert.NotNull(model.ByFunction(n.BoneFunction)));
-        Assert.All(chain.Nodes, n => Assert.InRange(n.BoneFunction, 150, 246));
-        // the chain hangs from the head
-        var first = model.ByFunction(chain.Nodes[0].BoneFunction)!;
-        Assert.Equal(4, model.Bones[first.Parent].Function);
-        var ccl = CclFile.Read(r.Files[@"vroid\mini_avatar\body.ccl"]);
-        Assert.Equal(4, Assert.Single(ccl.Capsules).BoneA);
+        var e = Assert.Throws<InvalidDataException>(() => NativeModelBuilder.Build(new NativeBuildRequest { Vrm = MiniVrm.Create(), Store = new TemplateStore() }));
+        Assert.Contains("captured", e.Message);
+    }
+}
+
+public class OverlayTests
+{
+    [Fact]
+    public void MaterialsArePrepared()
+    {
+        var vrm = VrmModel.Load(MiniVrm.Create());
+        var mats = OverlayMaterials.Build(vrm, new AvatarSettings(), "Mini Avatar.vrm");
+        Assert.Equal(vrm.Materials.Count, mats.Count);
+        var m = mats[0];
+        Assert.Equal(SurfacePreset.Skin, m.Preset);
+        Assert.True(m.Albedo.Width >= 4);
+        Assert.InRange(m.Porosity, 0.01f, 1f);
     }
 
     [Fact]
-    public void PhysicsCanBeDisabled()
+    public void HiddenPresetDropsTheMesh()
     {
+        var vrm = VrmModel.Load(MiniVrm.Create());
         var s = new AvatarSettings();
-        s.Physics.Enabled = false;
-        var r = Build(s);
-        Assert.Empty(CtcFile.Read(r.Files[@"vroid\mini_avatar\body.ctc"]).Chains);
-        var model = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
-        Assert.DoesNotContain(model.Bones, b => b.Function >= 150 && b.Function <= 246);
+        s.MaterialFor("Mini Avatar.vrm", vrm.Materials[0].Name).Preset = SurfacePreset.Hidden;
+        var mats = OverlayMaterials.Build(vrm, s, "Mini Avatar.vrm");
+        var rig = new AvatarRig(vrm, new TestHunter().Rest);
+        var mesh = AvatarMesh.Build(rig, i => mats[i].Hidden);
+        Assert.Empty(mesh.Submeshes);
     }
+}
 
-    [Fact]
-    public void EmptyModelIsValid()
-    {
-        var r = Build();
-        var m = Mod3File.Read(r.Files[@"vroid\mini_avatar\empty.mod3"]);
-        var part = Assert.Single(m.Meshes);
-        Assert.Equal(3, part.Indices.Length);
-    }
-
+public class SettingsTests
+{
     [Fact]
     public void SettingsRoundTrip()
     {
-        var s = new AvatarSettings { Avatar = "a.vrm", HeadScale = 0.9f };
+        var s = new AvatarSettings { Avatar = "a.vrm", SizeScale = 0.9f };
         s.MaterialFor("a.vrm", "Hair").Preset = SurfacePreset.Fur;
+        s.Lighting.DepthMode = "Reversed";
+        s.Weather.ExtraSnow = 0.5f;
         var path = Path.Combine(Path.GetTempPath(), $"vroid-settings-{Guid.NewGuid():N}.json");
         try
         {
             s.Save(path);
             var back = AvatarSettings.Load(path);
             Assert.Equal("a.vrm", back.Avatar);
-            Assert.Equal(0.9f, back.HeadScale);
+            Assert.Equal(0.9f, back.SizeScale);
             Assert.Equal(SurfacePreset.Fur, back.Materials["a.vrm|Hair"].Preset);
+            Assert.Equal("Reversed", back.Lighting.DepthMode);
+            Assert.Equal(0.5f, back.Weather.ExtraSnow);
         }
         finally { File.Delete(path); }
     }
@@ -193,9 +392,17 @@ public class PipelineTests
     {
         var path = Environment.GetEnvironmentVariable("VRM_SAMPLE");
         if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
-        var r = Build(vrm: File.ReadAllBytes(path));
+        var data = File.ReadAllBytes(path);
+        var r = NativeModelBuilder.Build(new NativeBuildRequest { Vrm = data, AvatarKey = "sample.vrm", Store = SyntheticTemplates.Create(), Settings = new AvatarSettings() });
         Assert.True(r.Vertices > 1000);
-        var m = Mod3File.Read(r.Files.First(f => f.Key.EndsWith("body.mod3")).Value);
+        Assert.True(r.Bones <= NativeModelBuilder.MaxBones);
+        var m = Mod3File.Read(r.Files.First(f => f.Key.EndsWith("avatar.mod3")).Value);
         Assert.Equal(r.Vertices, m.Meshes.Sum(p => p.Positions.Length));
+        // the custom renderer has no bone limit
+        var vrm = VrmModel.Load(data);
+        var rig = new AvatarRig(vrm, new TestHunter().Rest);
+        Assert.True(rig.Bones.Count >= r.Bones);
+        var springs = new SpringBones(rig);
+        Assert.True(springs.JointCount > 0);
     }
 }

@@ -1,7 +1,8 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/VRoidAvatar.Core/VRoidAvatar.Core.csproj" />
-    <Project Path="src/VRoidAvatar.Plugin/VRoidAvatar.Plugin.csproj" />
+    <Project Path="src/VRoidAvatar.Native/VRoidAvatar.Native.csproj" />
+    <Project Path="src/VRoidAvatar.Overlay/VRoidAvatar.Overlay.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/VRoidAvatar.Tests/VRoidAvatar.Tests.csproj" />

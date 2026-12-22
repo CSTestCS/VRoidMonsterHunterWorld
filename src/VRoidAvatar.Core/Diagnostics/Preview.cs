@@ -7,16 +7,23 @@ namespace VRoidAvatar.Diagnostics;
 /// <summary>Renders a model's rest pose from the front and the side (flat shaded, skeleton dots) to check a fit.</summary>
 public static class Preview
 {
-    public static RgbaImage Render(Mod3File m, int size = 512)
+    public static RgbaImage Render(Mod3File m, int size = 512) => Render(
+        m.Meshes.Select(p => (p.Positions, p.Indices.Select(i => (int)i).ToArray())),
+        m.Bones.Select(b => (b.World.Translation, b.Function >= 150 && b.Function <= 246)), size);
+
+    /// <summary>Renders triangle meshes and bone dots (blue = physics bones) from the front and the left.</summary>
+    public static RgbaImage Render(IEnumerable<(Vector3[] Positions, int[] Indices)> meshes, IEnumerable<(Vector3 Position, bool Physics)> bones, int size = 512)
     {
+        var meshList = meshes.ToList();
+        var boneList = bones.ToList();
         var img = new RgbaImage(size * 2, size);
         for (int i = 0; i < img.Pixels.Length; i += 4) { img.Pixels[i] = 40; img.Pixels[i + 1] = 44; img.Pixels[i + 2] = 52; img.Pixels[i + 3] = 255; }
         var depth = new float[size * 2 * size];
         Array.Fill(depth, float.MinValue);
 
         var min = new Vector3(float.MaxValue); var max = new Vector3(float.MinValue);
-        foreach (var part in m.Meshes) foreach (var p in part.Positions) { min = Vector3.Min(min, p); max = Vector3.Max(max, p); }
-        foreach (var b in m.Bones) { min = Vector3.Min(min, b.World.Translation); max = Vector3.Max(max, b.World.Translation); }
+        foreach (var (pos, _) in meshList) foreach (var p in pos) { min = Vector3.Min(min, p); max = Vector3.Max(max, p); }
+        foreach (var (p, _) in boneList) { min = Vector3.Min(min, p); max = Vector3.Max(max, p); }
         float extent = MathF.Max(max.Y - min.Y, MathF.Max(max.X - min.X, max.Z - min.Z)) * 1.1f;
         var center = (min + max) * 0.5f;
         var light = Vector3.Normalize(new Vector3(0.4f, 0.6f, 1f));
@@ -32,10 +39,10 @@ public static class Preview
                 return new Vector2(view * size + size / 2f + sx / extent * size, size / 2f - q.Y / extent * size);
             }
             var viewDir = view == 0 ? Vector3.UnitZ : Vector3.UnitX;
-            foreach (var part in m.Meshes)
-                for (int i = 0; i + 2 < part.Indices.Length; i += 3)
+            foreach (var (positions, indices) in meshList)
+                for (int i = 0; i + 2 < indices.Length; i += 3)
                 {
-                    var a = part.Positions[part.Indices[i]]; var b = part.Positions[part.Indices[i + 1]]; var c = part.Positions[part.Indices[i + 2]];
+                    var a = positions[indices[i]]; var b = positions[indices[i + 1]]; var c = positions[indices[i + 2]];
                     var n = Vector3.Cross(b - a, c - a);
                     if (n.LengthSquared() < 1e-12f) continue;
                     n = Vector3.Normalize(n);
@@ -43,13 +50,12 @@ public static class Preview
                     bool front = Vector3.Dot(n, viewDir) >= 0;
                     if (!front) continue; // back-face culling, as the game does for single-sided materials
                     var pa = Project(a, out var da); var pb = Project(b, out var db); var pc = Project(c, out var dc);
-                    byte r = (byte)(220 * shade), g = (byte)((front ? 200 : 120) * shade), bl = (byte)((front ? 180 : 230) * shade);
+                    byte r = (byte)(220 * shade), g = (byte)(200 * shade), bl = (byte)(180 * shade);
                     Fill(img, depth, view * size, size, pa, pb, pc, da, db, dc, r, g, bl);
                 }
-            foreach (var bone in m.Bones)
+            foreach (var (bp, physics) in boneList)
             {
-                var p = Project(bone.World.Translation, out _);
-                bool physics = bone.Function >= 150 && bone.Function <= 246;
+                var p = Project(bp, out _);
                 Dot(img, (int)p.X, (int)p.Y, physics ? (byte)80 : (byte)255, physics ? (byte)200 : (byte)60, physics ? (byte)255 : (byte)60);
             }
         }

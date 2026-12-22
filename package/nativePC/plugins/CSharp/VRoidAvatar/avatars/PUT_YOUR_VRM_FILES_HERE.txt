@@ -1,2 +1,0 @@
-Put your VRoid Studio exports (.vrm, VRM 0.x or VRM 1.0) into this folder,
-then pick one in the in-game menu (open the SharpPluginLoader menu, see its readme for the key, > "VRoid Avatar").
