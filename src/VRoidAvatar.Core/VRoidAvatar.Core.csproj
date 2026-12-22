@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>VRoidAvatar</RootNamespace>
+    <AssemblyName>VRoidAvatar.Core</AssemblyName>
+    <Version>1.0.0</Version>
+    <!-- no dependencies: the in-game plugin folder only has to hold this dll and the plugin dll -->
+  </PropertyGroup>
+
+</Project>
