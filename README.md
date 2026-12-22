@@ -23,6 +23,7 @@ Rise. Both share these properties:
 | Limits | 255 bones per model (hair chains are thinned first) | DirectX 11 only; drawn over the HUD where they overlap |
 | Files written | `nativePC\vroid\<build>\avatar.*` (new files only) | none |
 
+Requirements: SharpPluginLoader 3.x and the .NET 11 Desktop Runtime (x64). The menu is SharpPluginLoader's (F9).
 Install **one** of the two. Each warns in the log if it finds the other.
 End-user instructions are in [`package-native/README.txt`](package-native/README.txt) and
 [`package-overlay/README.txt`](package-overlay/README.txt).

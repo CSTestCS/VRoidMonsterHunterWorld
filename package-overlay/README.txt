@@ -35,9 +35,14 @@ REQUIREMENTS
 ------------
 1. Monster Hunter: World on Steam (Iceborne), current version, in DIRECTX 11 mode
    (Options > Display > Advanced Graphics Settings > DirectX 12 API: Off).
-2. Stracker's Loader  https://www.nexusmods.com/monsterhunterworld/mods/1982
-3. SharpPluginLoader  https://github.com/Fexty12573/SharpPluginLoader/releases
-   (follow its install steps; it adds the in-game menu used below)
+2. SharpPluginLoader 3.0 or newer (built against 3.1.0)
+     https://github.com/Fexty12573/SharpPluginLoader/releases
+   Extract its zip into the game folder (next to MonsterHunterWorld.exe). Afterwards
+   winmm.dll sits next to the exe and nativePC\plugins\CSharp exists.
+3. The .NET 11 Desktop Runtime, x64 (SharpPluginLoader needs it):
+     https://dotnet.microsoft.com/download/dotnet/11.0  > ".NET Desktop Runtime" > Windows x64
+   (On Linux / Steam Deck follow SharpPluginLoader's Proton instructions.)
+Stracker's Loader is not needed (it does no harm if you already use it).
 
 
 INSTALL
@@ -55,7 +60,8 @@ FIRST RUN
 2. The avatar appears in place of your hunter. Your hunter's parts are hidden on your screen
    only.
 3. F7 turns the avatar on and off at any time.
-The menu is in the SharpPluginLoader menu > "VRoid Avatar (custom renderer)".
+The menu: press F9 (SharpPluginLoader's menu) and open "VRoid Avatar (custom renderer)".
+F7 only turns the avatar on and off; it does not open a menu.
 
 
 IN-GAME MENU
@@ -85,6 +91,17 @@ LIMITATIONS
 - Weapons are not replaced (the Rise version's FBX weapon models are not part of this version).
 - JPEG textures inside a .vrm are not supported (VRoid Studio exports PNG).
 
+
+NO MENU?
+--------
+- Press F9 in game (not F7). If F9 shows nothing at all, SharpPluginLoader is not running:
+  check that winmm.dll is next to MonsterHunterWorld.exe and that the .NET 11 Desktop
+  Runtime x64 is installed. Older SharpPluginLoader versions (0.0.x, .NET 8) cannot load
+  this mod: update to 3.x.
+- If the F9 menu opens but "VRoid Avatar (custom renderer)" is missing, check that the file is at
+  nativePC\plugins\CSharp\VRoidAvatarOverlay\VRoidAvatarOverlay.dll and look at SharpPluginLoader's
+  console / log for lines starting with "[VRoidAvatar".
+- If the entry says "The mod could not start", please report the text shown there.
 
 NOT TESTED IN THE GAME
 ----------------------

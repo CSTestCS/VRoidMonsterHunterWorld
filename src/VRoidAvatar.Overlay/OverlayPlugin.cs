@@ -69,7 +69,20 @@ public sealed class OverlayPlugin : IPlugin
 
     public PluginData Initialize() => new() { ImGuiWrappedInTreeNode = true };
 
+    private string? _loadError;
+
     public void OnLoad()
+    {
+        try { Start(); }
+        catch (Exception e)
+        {
+            // keep the plugin (and its menu) alive so the error can be seen in game
+            _loadError = e.ToString();
+            Log.Error($"{GameLog.Tag} failed to start: {e}");
+        }
+    }
+
+    private void Start()
     {
         GameLog.Tag = "[VRoidAvatar renderer]";
         Directory.CreateDirectory(_paths.AvatarDir);
@@ -95,10 +108,13 @@ public sealed class OverlayPlugin : IPlugin
         _capture?.Dispose();
     }
 
-    public void OnPreResourceLoad(MtDti dti, ref string path, ref LoadFlags flags) => _capture.Prepare(dti);
+    public void OnPreResourceLoad(MtDti dti, ref string path, ref LoadFlags flags) {
+        if (_loadError == null) _capture?.Prepare(dti);
+    }
 
     public void OnUpdate(float deltaTime)
     {
+        if (_loadError != null) return;
         if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
         if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
         _hook.TrackDepth = _settings.Lighting.SceneryOcclusion;
@@ -303,6 +319,12 @@ public sealed class OverlayPlugin : IPlugin
 
     public void OnImGuiRender()
     {
+        if (_loadError != null)
+        {
+            ImGui.TextColored(new System.Numerics.Vector4(1f, 0.4f, 0.3f, 1f), "The mod could not start. Please report this text:");
+            ImGui.TextWrapped(_loadError);
+            return;
+        }
         bool changed = false, reload = false;
         bool enabled = _settings.Enabled;
         if (ImGui.Checkbox($"Show avatar (toggle: {_toggleKey})", ref enabled)) { _settings.Enabled = enabled; changed = true; }
