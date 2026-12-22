@@ -66,6 +66,8 @@ public sealed class AvatarSettings
     /// <summary>Hide the hunter's own face and hair models. This affects every hunter that uses the same face or hair.</summary>
     public bool HideFace { get; set; } = true;
     public bool HideHair { get; set; } = true;
+    /// <summary>Replace the armour of every hunter instead of only the player's detected equipment.</summary>
+    public bool ReplaceAllHunters { get; set; }
 
     public PhysicsSettings Physics { get; set; } = new();
     /// <summary>Per-avatar material overrides, keyed by "avatar file|material name".</summary>

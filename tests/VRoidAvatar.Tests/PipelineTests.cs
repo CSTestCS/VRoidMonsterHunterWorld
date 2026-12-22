@@ -149,7 +149,7 @@ public class PipelineTests
         var s = new AvatarSettings();
         s.Physics.Enabled = false;
         var r = Build(s);
-        Assert.DoesNotContain(@"vroid\mini_avatar\body.ctc", r.Files.Keys);
+        Assert.Empty(CtcFile.Read(r.Files[@"vroid\mini_avatar\body.ctc"]).Chains);
         var model = Mod3File.Read(r.Files[@"vroid\mini_avatar\body.mod3"]);
         Assert.DoesNotContain(model.Bones, b => b.Function >= 150 && b.Function <= 246);
     }

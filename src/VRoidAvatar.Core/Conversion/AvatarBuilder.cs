@@ -150,7 +150,11 @@ public static class AvatarBuilder
         res.Files[bodyPath + ".mod3"] = body.Write();
         res.Files[bodyPath + ".mrl3"] = mats.Mrl3;
         foreach (var (p, d) in mats.Textures) res.Files[p] = d;
-        if (physics.Ctc != null) res.Files[bodyPath + ".ctc"] = physics.Ctc.Write();
+        // physics files are always written: the original armour's own chains must never be paired with the
+        // avatar's skeleton (an empty chain list simply means no physics)
+        var emptyCtc = new CtcFile();
+        if (templateCtc != null) emptyCtc.Header = templateCtc.Header.Clone();
+        res.Files[bodyPath + ".ctc"] = (physics.Ctc ?? emptyCtc).Write();
         res.Files[bodyPath + ".ccl"] = (physics.Ccl ?? new CclFile()).Write();
         res.PartModels["body"] = bodyPath;
 
@@ -158,6 +162,8 @@ public static class AvatarBuilder
         string emptyPath = $"{folder}\\empty";
         res.Files[emptyPath + ".mod3"] = EmptyModel(bodyTemplate, hunter, mats.MaterialNames[0]);
         res.Files[emptyPath + ".mrl3"] = mats.Mrl3;
+        res.Files[emptyPath + ".ctc"] = emptyCtc.Write();
+        res.Files[emptyPath + ".ccl"] = new CclFile().Write();
         if (s.HideHelm) res.PartModels["helm"] = emptyPath;
         if (s.HideArms) res.PartModels["arm"] = emptyPath;
         if (s.HideWaist) res.PartModels["wst"] = emptyPath;
