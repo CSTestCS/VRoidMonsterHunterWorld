@@ -102,8 +102,6 @@ public sealed class AvatarSettings
     public bool HideFace { get; set; } = true;
     public bool HideHair { get; set; } = true;
     public bool HideWeapon { get; set; }
-    /// <summary>Hide the hunter's own model entirely (for armour the part list does not find).</summary>
-    public bool HideWholeHunter { get; set; }
 
     public PhysicsSettings Physics { get; set; } = new();
     public LightingSettings Lighting { get; set; } = new();

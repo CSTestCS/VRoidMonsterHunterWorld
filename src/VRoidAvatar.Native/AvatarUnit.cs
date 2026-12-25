@@ -158,7 +158,12 @@ internal sealed unsafe class AvatarUnit
         if (simulate)
         {
             var sp = s.Physics;
-            Springs.Update(_rot, _pos, rot, position, hunter.Scale, dt, new SpringSettings
+            // real elapsed time: the game's animation delta is not in seconds
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            float step = _lastStep == 0 ? 1f / 60f : (float)((now - _lastStep) / (double)System.Diagnostics.Stopwatch.Frequency);
+            _lastStep = now;
+            LastStepSeconds = step;
+            Springs.Update(_rot, _pos, rot, position, hunter.Scale, step, new SpringSettings
             {
                 Enabled = sp.Enabled, Stiffness = sp.Stiffness, Gravity = sp.Gravity, Drag = sp.Damping, Wind = sp.Wind, Collision = sp.Collision,
             }, WindVector());
@@ -208,6 +213,8 @@ internal sealed unsafe class AvatarUnit
         }
     }
 
+    private long _lastStep;
+    public float LastStepSeconds { get; private set; }
     private float _time;
     private Vector3 WindVector()
     {

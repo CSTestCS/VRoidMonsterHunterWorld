@@ -63,6 +63,8 @@ internal sealed class HunterTracker
         return _area.Get<uint>(StageOffset);
     }
 
+    private int _settledGeneration = -1;
+
     public bool Update()
     {
         Valid = false;
@@ -84,7 +86,13 @@ internal sealed class HunterTracker
         if (player == null || instance == 0) { Status = "no hunter (title screen or loading)"; return false; }
         bool animating = now - _lastAnim < Ticks / 2;
         double settled = (now - Math.Max(_changedAt, _animSince)) / (double)Ticks;
-        if (!animating || settled < SettleSeconds) { Status = "waiting for the game to finish loading"; return false; }
+        // once the scene has settled it stays settled until the hunter object or the stage changes: a paused
+        // animation (menus, screenshots, photo mode) must not stop the avatar from being posed
+        if (_settledGeneration != Generation)
+        {
+            if (!animating || settled < SettleSeconds) { Status = "waiting for the game to finish loading"; return false; }
+            _settledGeneration = Generation;
+        }
         Stable = true;
 
         var q = player.Rotation;

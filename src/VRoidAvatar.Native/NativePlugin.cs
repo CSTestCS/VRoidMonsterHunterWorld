@@ -153,7 +153,7 @@ public sealed class NativePlugin : IPlugin
             else { _parts.Exclude(_unit.Unit!.Instance); CheckTextures(); }
         }
         if (_hunter.Valid) { GameLog.Phase("update: probe"); CoordMatrix.Probe(_hunter.Player!, _hunter.Position, _hunter.Rotation, _hunter.Scale); }
-        if (_hunter.Valid) { GameLog.Phase("update: avatar visibility"); _unit?.SetVisible(show); }
+        if (_hunter.Stable) { GameLog.Phase("update: avatar visibility"); _unit?.SetVisible(show); }
         _parts.Update(_hunter, _settings, show && _unit?.Alive == true);
         _weather.Update(_settings, _parts, deltaTime);
         // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
@@ -188,6 +188,7 @@ public sealed class NativePlugin : IPlugin
 
     private bool _builtWithTextures, _rebuiltForTextures, _buildHasTextures;
     private string _textureStatus = "not checked";
+    private string _dumpStatus = "";
 
     private int TextureKinds() => _store.WithExtension(".tex").Count(kv => kv.Key.StartsWith("pl\\"));
 
@@ -349,9 +350,15 @@ public sealed class NativePlugin : IPlugin
             ImGui.Text($"  Hunter: {_hunter.Status}");
             ImGui.Text($"  Captured hunter files: {_store.Count}{(HasTemplates() ? "" : " (change area once, or return to the title screen and load the save again, so the hunter's files load)")}");
             ImGui.Text($"  Avatar model: {_unit?.Status ?? "not built"}{(_unit?.UnitClass is { Length: > 0 } c ? $" [{c}]" : "")}");
+            if (ImGui.Button("Save a list of models near the hunter"))
+            {
+                try { _dumpStatus = _parts.DumpNearby(_hunter.Player, Path.Combine(_paths.PluginDir, "nearby-models.txt")); }
+                catch (Exception e) { _dumpStatus = "failed: " + e.Message; }
+            }
+            if (_dumpStatus.Length > 0) { ImGui.SameLine(); ImGui.TextDisabled(_dumpStatus); }
             ImGui.TextWrapped($"  Avatar textures: {_textureStatus}; hunter textures captured: {TextureKinds()} of 3");
             if (_unit != null)
-                ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps, swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");
+                ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps ({_unit.LastStepSeconds * 1000:0.#} ms), swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");
             if (_unit != null)
                 ImGui.TextWrapped($"  Joint check: {(_unit.DriveAll ? "the game overwrote the joints, the mod drives the model fully" : "the game keeps the joints the mod writes")} (last difference {_unit.LastDeviation:0.#})");
             if (_unit != null)

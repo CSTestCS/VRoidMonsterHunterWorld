@@ -158,7 +158,18 @@ public sealed class FormatTable
 
     public uint Code(PixelFormat f, bool srgb) => Codes[(f, srgb)];
 
-    public byte[]? Header(PixelFormat f, bool srgb) => Headers.TryGetValue((f, srgb), out var h) ? h : null;
+    /// <summary>
+    /// A header copied from one of the game's textures: the one of the same kind when known, else any captured one
+    /// (the mod patches size, mip count and format into it). The documented default header is not accepted by
+    /// the game, so it is used only when no texture was captured at all.
+    /// </summary>
+    public byte[]? Header(PixelFormat f, bool srgb) =>
+        Headers.TryGetValue((f, srgb), out var h) ? h
+        : Headers.TryGetValue((f, !srgb), out h) ? h
+        : AnyHeader;
+
+    /// <summary>The header of any captured game texture of a plain 2D type (kept even when its format is not used).</summary>
+    public byte[]? AnyHeader;
 
     private static double Rate(PixelFormat f) => f switch
     {
@@ -172,6 +183,7 @@ public sealed class FormatTable
     public void Learn(TexLayout layout, TexInfo info)
     {
         if (layout.Learned) Layout = layout;
+        if (info.Images == 1) AnyHeader ??= info.Header;
         string name = Path.GetFileName(info.Path).ToUpperInvariant();
         (PixelFormat F, bool Srgb)? key = null;
         if (name.EndsWith("_BML") || name.EndsWith("_BM")) key = (PixelFormat.Bc7, true);

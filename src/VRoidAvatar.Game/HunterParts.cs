@@ -55,7 +55,6 @@ internal sealed unsafe class HunterParts
             // new hunter object or new stage: the cached units may be gone; drop them without touching them
             _generation = hunter.Generation;
             Parts.Clear();
-            _hunterHidden = default;
             _frame = 0;
             Wetness = Snow = -1;
         }
@@ -70,11 +69,6 @@ internal sealed unsafe class HunterParts
             if (hide && part.Unit.Draw) { part.Unit.Draw = false; part.HiddenByUs = true; _hidden[part.Unit.Instance] = part.VTable; }
             else if (!hide && part.HiddenByUs) { part.Unit.Draw = true; part.HiddenByUs = false; _hidden.Remove(part.Unit.Instance); }
         }
-        // the hunter's own model, when the user asks for it (by address and vtable, so a stale one is never written)
-        bool hideHunter = avatarVisible && s.HideWholeHunter;
-        nint pvt = *(nint*)player.Instance;
-        if (hideHunter && player.Draw) { player.Draw = false; _hunterHidden = (player.Instance, pvt); }
-        else if (!hideHunter && _hunterHidden.Instance == player.Instance && _hunterHidden.VTable == pvt) { player.Draw = true; _hunterHidden = default; }
         if (_frame % 6 == 1) { GameLog.Phase("read hunter wetness"); ReadWeather(player); }
     }
 
@@ -162,8 +156,102 @@ internal sealed unsafe class HunterParts
             }
             foreach (var f in found) parents.Add(f.Unit.Instance);
         }
+
+        // Pieces attached some other way (helm, body, face, hair): player models standing where the hunter is.
+        // Their model file is read directly once the field holding it is known (learned from the parts above).
+        LearnModelOffset(found);
+        if (_modelOffset >= 0)
+        {
+            var at = player.Get<System.Numerics.Vector3>(0x160);
+            foreach (var (u, size) in models)
+            {
+                if (taken.Contains(u.Instance) || _modelOffset + 8 > size || size < 0x170) continue;
+                if (System.Numerics.Vector3.Distance(u.Get<System.Numerics.Vector3>(0x160), at) > NearHunter) continue;
+                string path = PathAt(u);
+                if (!path.StartsWith("pl\\")) continue;
+                if (!previous.TryGetValue(u.Instance, out var part))
+                {
+                    part = new HunterPart { Unit = u, VTable = *(nint*)u.Instance, Class = Reflect.ClassName(u), Path = path };
+                    part.Kind = HunterPartKinds.Classify(path, part.Class);
+                    if (_hidden.TryGetValue(u.Instance, out var vt) && vt == part.VTable) part.HiddenByUs = true;
+                }
+                found.Add(part);
+                taken.Add(u.Instance);
+            }
+        }
         Parts.Clear();
         Parts.AddRange(found);
+    }
+
+    private const float NearHunter = 40f;
+
+    // field offset of uModel's model resource pointer, learned from the "mpModel" getter on the hunter's parts
+    private static long _modelOffset = -1;
+
+    private static void LearnModelOffset(List<HunterPart> parts)
+    {
+        if (_modelOffset >= 0 || parts.Count < 2) return;
+        HashSet<long>? common = null;
+        foreach (var p in parts.Take(4))
+        {
+            var info = Info(p.Unit);
+            nint model = Reflect.GetPointer(p.Unit, "mpModel");
+            if (model == 0) continue;
+            var offs = new HashSet<long>();
+            for (long off = 0x10; off + 8 <= Math.Min(info.Size, 0x600); off += 8)
+                if (*(nint*)(p.Unit.Instance + off) == model) offs.Add(off);
+            if (common == null) common = offs; else common.IntersectWith(offs);
+        }
+        if (common is { Count: > 0 })
+        {
+            _modelOffset = common.Min();
+            Log.Info($"{GameLog.Tag} model resource pointer at 0x{_modelOffset:X}");
+            GameLog.Step("model resource pointer found");
+        }
+    }
+
+    private static string PathAt(Unit u)
+    {
+        if (_modelOffset < 0) return "";
+        nint model = *(nint*)(u.Instance + _modelOffset);
+        if (model == 0 || !Reflect.IsReadable(model)) return "";
+        try { return TemplateStore.Normalize(new Resource(model, true).FilePath); } catch { return ""; }
+    }
+
+    /// <summary>Writes every model near the hunter to a text file, for working out how the game attaches the hunter's pieces.</summary>
+    public string DumpNearby(MtObject? player, string file)
+    {
+        if (player is not Unit pu || pu.Instance == 0) return "no hunter";
+        var at = pu.Get<System.Numerics.Vector3>(0x160);
+        var lines = new List<string>
+        {
+            $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  hunter 0x{pu.Instance:X} {Reflect.ClassName(pu)} at {at}, own model: {PathAt(pu)}",
+            $"parent field 0x{_parentOffset:X}, model field 0x{_modelOffset:X}, draw flags of hunter 0x{pu.Get<uint>(20):X}",
+            "line  instance           dist   flags      class                          parent             path",
+        };
+        int total = 0;
+        for (int line = 0; line < UnitManager.LineCount; line++)
+        {
+            var ml = UnitManager.GetLine(line);
+            if (ml == null) continue;
+            int guard = 0;
+            foreach (var u in ml.Units)
+            {
+                if (guard++ > 4096) break;
+                total++;
+                if (u.Instance == 0) continue;
+                var (isModel, size) = Info(u);
+                if (!isModel || size < 0x170) continue;
+                float d = System.Numerics.Vector3.Distance(u.Get<System.Numerics.Vector3>(0x160), at);
+                if (d > 300) continue;
+                nint parent = _parentOffset >= 0 && _parentOffset + 8 <= size ? *(nint*)(u.Instance + _parentOffset) : 0;
+                string rel = parent == pu.Instance ? " (hunter)" : Parts.Any(x => x.Unit.Instance == parent) ? " (part)" : "";
+                lines.Add($"{line,4}  0x{u.Instance:X16} {d,6:0.0} 0x{u.Get<uint>(20):X8} {Reflect.ClassName(u),-30} 0x{parent:X}{rel} {PathAt(u)}");
+            }
+        }
+        lines.Add($"{total} units in all lines");
+        File.WriteAllLines(file, lines);
+        return $"{lines.Count - 4} models written to {Path.GetFileName(file)}";
     }
 
     /// <summary>
