@@ -11,16 +11,44 @@ internal static class GameLog
     private static readonly object _lock = new();
 
     /// <summary>Starts steps.log in the mod's folder (the previous run's log is kept as steps.prev.log).</summary>
+    private static FileStream? _phaseFile;
+    private static string _phase = "";
+    private static readonly byte[] _phaseBuffer = new byte[160];
+
     public static void StartSteps(string folder)
     {
         try
         {
+            // last-phase.txt: one line, overwritten in place on every phase change (unbuffered, so it is in
+            // the OS file cache even if the game crashes right after)
+            _phaseFile = new FileStream(Path.Combine(folder, "last-phase.txt"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1);
             Directory.CreateDirectory(folder);
             _stepFile = Path.Combine(folder, "steps.log");
             if (File.Exists(_stepFile)) File.Copy(_stepFile, Path.Combine(folder, "steps.prev.log"), true);
             File.WriteAllText(_stepFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} start\n");
         }
         catch { _stepFile = null; }
+    }
+
+    /// <summary>What the mod is doing right now (repeated work included): written over the previous phase.</summary>
+    public static void Phase(string phase)
+    {
+        var f = _phaseFile;
+        if (f == null || ReferenceEquals(phase, _phase)) return;
+        lock (_lock)
+        {
+            _phase = phase;
+            try
+            {
+                Array.Fill(_phaseBuffer, (byte)' ');
+                var text = $"{DateTime.Now:HH:mm:ss.fff} {phase}";
+                int n = System.Text.Encoding.UTF8.GetBytes(text.Length > 150 ? text[..150] : text, _phaseBuffer);
+                _phaseBuffer[^1] = (byte)'\n';
+                f.Position = 0;
+                f.Write(_phaseBuffer, 0, _phaseBuffer.Length);
+            }
+            catch { }
+        }
     }
 
     /// <summary>
@@ -187,6 +215,18 @@ internal static unsafe class Reflect
             if (p.Type != PropType.F32 || p.IsArray) continue;
             if (!words.Any(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase))) continue;
             if (TryGetFloat(o, p.Name, out var v)) yield return (p.Name, v);
+        }
+    }
+
+    /// <summary>Float fields (plain variables, read from memory; no getter calls) whose names contain one of the words.</summary>
+    public static IEnumerable<(string Name, float Value)> FloatFieldsNamed(MtObject o, params string[] words)
+    {
+        foreach (var p in Describe(o).Values)
+        {
+            if (p.Type != PropType.F32 || p.IsArray || p.Offset < 0) continue;
+            if (!words.Any(w => p.Name.Contains(w, StringComparison.OrdinalIgnoreCase))) continue;
+            float v = o.Get<float>((nint)p.Offset);
+            if (float.IsFinite(v)) yield return (p.Name, v);
         }
     }
 

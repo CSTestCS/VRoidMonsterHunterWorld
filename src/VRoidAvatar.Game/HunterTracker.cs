@@ -24,13 +24,51 @@ internal sealed class HunterTracker
     public bool? WorldSpace { get; private set; }
     private Matrix4x4[] _scratch = new Matrix4x4[256];
 
+    // the hunter is only touched once the scene is running steadily: same hunter object, same stage, and the
+    // hunter's animation updating (it does not during loading screens) for a few seconds
+    private nint _player;
+    private uint _stage = uint.MaxValue;
+    private long _changedAt, _animSince, _lastAnim;
+    private static readonly long Ticks = System.Diagnostics.Stopwatch.Frequency;
+    public const double SettleSeconds = 3.0;
+    /// <summary>Increases whenever the hunter object or the stage changes: cached game pointers are stale then.</summary>
+    public int Generation { get; private set; }
+    public bool Stable { get; private set; }
+    public nint PlayerInstance => _player;
+
+    /// <summary>Call from OnEntityAnimationUpdate for every entity.</summary>
+    public void NoteAnimation(nint entity)
+    {
+        if (entity == 0 || entity != _player) return;
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (now - _lastAnim > Ticks / 2) _animSince = now;
+        _lastAnim = now;
+    }
+
     public bool Update()
     {
         Valid = false;
+        Stable = false;
         Player? player;
         try { player = Player.MainPlayer; } catch { player = null; }
+        uint stage;
+        try { stage = (uint)Area.CurrentStage; } catch { stage = uint.MaxValue - 1; }
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        nint instance = player?.Instance ?? 0;
+        if (instance != _player || stage != _stage)
+        {
+            _player = instance;
+            _stage = stage;
+            _changedAt = now;
+            Generation++;
+            Joints.Reset();
+        }
         Player = player;
-        if (player == null || player.Instance == 0) { Status = "no hunter (title screen or loading)"; return false; }
+        if (player == null || instance == 0) { Status = "no hunter (title screen or loading)"; return false; }
+        bool animating = now - _lastAnim < Ticks / 2;
+        double settled = (now - Math.Max(_changedAt, _animSince)) / (double)Ticks;
+        if (!animating || settled < SettleSeconds) { Status = "waiting for the game to finish loading"; return false; }
+        Stable = true;
 
         var q = player.Rotation;
         Rotation = Quaternion.Normalize(new Quaternion(q.X, q.Y, q.Z, q.W));

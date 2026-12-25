@@ -15,7 +15,7 @@ namespace VRoidAvatar.Native;
 /// with its own renderer and the materials borrowed from the hunter, so lighting, shadows, wetness and snow
 /// come from the game.
 /// </summary>
-internal sealed class AvatarUnit
+internal sealed unsafe class AvatarUnit
 {
     private static readonly string[] UnitClasses = { "uMhActorModel", "uMhModel", "uModel" };
 
@@ -26,7 +26,12 @@ internal sealed class AvatarUnit
     public string UnitClass = "";
     public string Status = "not created";
     public bool DriveAll { get; private set; }
-    public bool WetRateWritable { get; private set; }
+    public bool WetRateWritable => _wetRateOffset >= 0;
+    private long _wetRateOffset = -1;
+    private nint _vtable;
+
+    /// <summary>The unit still exists (the game deletes units on stage changes; then its vtable changes).</summary>
+    public bool Alive => Unit != null && Unit.Instance != 0 && *(nint*)Unit.Instance == _vtable;
 
     private readonly JointAccess _joints = new();
     private readonly Quaternion[] _rot, _localRot;
@@ -76,7 +81,10 @@ internal sealed class AvatarUnit
             }
             Unit = unit;
             UnitClass = cls;
-            WetRateWritable = Reflect.Find(unit, "mWetRate") != null;
+            _vtable = *(nint*)unit.Instance;
+            _wetRateOffset = Reflect.Find(unit, "mWetRate")?.Offset ?? -1;   // plain field only, no setter calls
+            _joints.Reset();
+            DriveAll = false; _mismatch = 0; _matches = 0; _checkPending = false;
             Status = $"created ({cls})";
             Log.Info($"{GameLog.Tag} avatar model {ModelPath} created as {cls}");
             return true;
@@ -85,19 +93,27 @@ internal sealed class AvatarUnit
         return false;
     }
 
+    /// <summary>Drops the unit without touching it (it may already be gone). A new one is created later.</summary>
+    public void Forget()
+    {
+        Unit = null;
+        _joints.Reset();
+        _checkPending = false;
+        Status = "waiting to be created again";
+    }
+
     public void SetVisible(bool visible)
     {
         _visible = visible;
-        if (Unit == null) return;
-        Unit.Draw = visible;
+        if (!Alive) return;
+        Unit!.Draw = visible;
         if (DriveAll) Unit.Move = false;
     }
 
     /// <summary>Hides the unit for good (the game cleans its units up on area changes).</summary>
     public void Retire()
     {
-        if (Unit == null) return;
-        try { Unit.Draw = false; } catch { }
+        if (Alive) { try { Unit!.Draw = false; } catch { } }
         Unit = null;
     }
 
@@ -107,17 +123,19 @@ internal sealed class AvatarUnit
     public void Drive(HunterTracker hunter, AvatarSettings s, float dt, float wetness, bool simulate)
     {
         GameLog.Step("drive avatar joints");
-        if (Unit == null || !hunter.Valid) return;
-        if (!_joints.Bind(Unit)) { Status = "waiting for the avatar's joints (" + _joints.Status + ")"; return; }
+        if (!hunter.Valid || !Alive) return;
+        GameLog.Phase("drive avatar joints");
+        var unit = Unit!;
+        if (!_joints.Bind(unit)) { Status = "waiting for the avatar's joints (" + _joints.Status + ")"; return; }
         if (_joints.Count < Rig.Bones.Count) { Status = $"the avatar model has {_joints.Count} joints, expected {Rig.Bones.Count}"; return; }
 
         // where the model stands: the hunter's transform plus the user's offsets
         var rot = hunter.Rotation;
         var offset = Vector3.Transform(new Vector3(s.SideOffset, 0, s.ForwardOffset) * hunter.Scale, rot);
         var position = hunter.Position + offset;
-        Unit.Position = position;
-        Unit.Rotation = new SharpPluginLoader.Core.MtTypes.MtQuaternion(rot.X, rot.Y, rot.Z, rot.W);
-        Unit.Size = new Vector3(hunter.Scale);
+        unit.Position = position;
+        unit.Rotation = new SharpPluginLoader.Core.MtTypes.MtQuaternion(rot.X, rot.Y, rot.Z, rot.W);
+        unit.Size = new Vector3(hunter.Scale);
         var modelWorld = Matrix4x4.CreateScale(hunter.Scale) * Matrix4x4.CreateFromQuaternion(rot) * Matrix4x4.CreateTranslation(position);
 
         Rig.Pose(hunter.Pose, _rot, _pos);
@@ -137,8 +155,8 @@ internal sealed class AvatarUnit
             if (world) m *= modelWorld;
             _joints.Write(i, _localRot[i], _localPos[i], m);
         }
-        if (DriveAll) CoordMatrix.Write(Unit, modelWorld);
-        if (WetRateWritable) Reflect.TrySetFloat(Unit, "mWetRate", wetness);
+        if (DriveAll) CoordMatrix.Write(unit, modelWorld);
+        if (_wetRateOffset >= 0) unit.Set((nint)_wetRateOffset, Math.Clamp(wetness, 0f, 1f));
 
         if (Rig.HipsBone >= 0)
         {
@@ -156,7 +174,7 @@ internal sealed class AvatarUnit
     /// </summary>
     public void CheckOverride()
     {
-        if (!_checkPending || Unit == null || DriveAll || Rig.HipsBone < 0) return;
+        if (!_checkPending || DriveAll || Rig.HipsBone < 0 || !Alive) return;
         _checkPending = false;
         var actual = _joints.World(Rig.HipsBone).Translation;
         if (Vector3.Distance(actual, _expectedHips) > 2f) _mismatch++;
@@ -164,7 +182,7 @@ internal sealed class AvatarUnit
         if (_mismatch > 30)
         {
             DriveAll = true;
-            Unit.Move = false;
+            Unit!.Move = false;
             Log.Warn($"{GameLog.Tag} the game resets the avatar's joints; the mod now drives the avatar model by itself");
         }
     }

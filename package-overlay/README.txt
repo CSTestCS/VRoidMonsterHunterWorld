@@ -56,7 +56,9 @@ Then copy your .vrm (exported from VRoid Studio, VRM 0.x or 1.0) into
 
 FIRST RUN
 ---------
-1. Start the game and load your save. The mod learns your hunter's files the first time they
+1. Start the game and load your save. The mod waits until the game has finished loading (your hunter is
+   moving and the area has not changed for a few seconds) before it touches anything.
+   It learns your hunter's files the first time they
    load after it is running: if nothing happens, change area once (or go back to the title
    screen and load the save again). The mod reads your hunter's skeleton as the game loads
    it (to measure the hunter's height and pose), then loads the avatar in the background.
@@ -114,7 +116,8 @@ GAME CRASHES?
 Remove (or rename) nativePC\plugins\CSharp\VRoidAvatarOverlay to play without the mod, and send
 nativePC\plugins\CSharp\VRoidAvatarOverlay\steps.log: the mod writes each risky step there before
 doing it, so its last line names the step the game crashed in. (steps.prev.log is the run
-before.)
+before.) Please also send last-phase.txt from the same folder: it names what the mod was
+doing at that moment, including work it repeats every frame.
 
 NOT TESTED IN THE GAME
 ----------------------

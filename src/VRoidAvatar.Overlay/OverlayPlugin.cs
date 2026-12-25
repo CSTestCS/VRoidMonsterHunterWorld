@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Numerics;
 using ImGuiNET;
 using SharpPluginLoader.Core;
+using SharpPluginLoader.Core.Components;
+using SharpPluginLoader.Core.Entities;
 using SharpPluginLoader.Core.IO;
 using SharpPluginLoader.Core.Resources;
 using VRoidAvatar.Animation;
@@ -117,6 +119,17 @@ public sealed class OverlayPlugin : IPlugin
     public void OnResourceLoad(Resource? resource, MtDti dti, string path, LoadFlags flags) =>
         Safe.Run("resource load", () => { if (_loadError == null) _capture?.Observe(resource, dti); });
 
+    public void OnEntityAnimationUpdate(Entity entity, AnimationId currentAnimation, float deltaTime)
+    {
+        try
+        {
+            nint e = entity.Instance;
+            _mainHunter.NoteAnimation(e);
+            _renderHunter.NoteAnimation(e);
+        }
+        catch (Exception ex) { Safe.Report("animation update", ex); }
+    }
+
     public void OnUpdate(float deltaTime)
     {
         try { Update(deltaTime); } catch (Exception e) { Safe.Report("update", e); }
@@ -146,7 +159,7 @@ public sealed class OverlayPlugin : IPlugin
         if (_wantLoad && _loading == null && HasHunterSkeleton()) StartLoad();
 
         bool drawing = _settings.Enabled && _avatar is { Uploaded: true } && _mainHunter.Valid && !_hook.IsD3D12;
-        _parts.Update(_mainHunter.Player, _settings, drawing);
+        _parts.Update(_mainHunter, _settings, drawing);
         _weather.Update(_settings, _parts, deltaTime);
         if (_settings.Lighting.FollowGameSun) _lights.Update();
     }

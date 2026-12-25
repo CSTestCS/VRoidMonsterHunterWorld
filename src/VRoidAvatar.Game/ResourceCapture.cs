@@ -89,12 +89,13 @@ internal sealed class ResourceCapture
         {
             GameLog.Step($"first capture of a .{ext} file");
             var s = new MtStream(stream);
-            if (!s.IsReadable) return hook.Original(resource, stream);
-            long length = s.Length - s.Position;
-            if (length <= 0 || length > 256L << 20) return hook.Original(resource, stream);
+            if (!s.IsReadable) { Skip($"stream not readable (flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
+            long position = s.Position, total0 = s.Length;
+            long length = total0 - position;
+            if (length <= 0 || length > 256L << 20) { Skip($"unusable stream size (length {total0}, position {position}, flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
             buffer = GC.AllocateArray<byte>((int)length, pinned: true);   // never moves while the game reads it
             mem = MtMemoryStream.Create(buffer);
-            if (mem == null || mem.Instance == 0) { Enabled = false; return hook.Original(resource, stream); }
+            if (mem == null || mem.Instance == 0) { Skip("memory stream unavailable"); Enabled = false; return hook.Original(resource, stream); }
             // from here on the game's stream is consumed: the game must get the memory stream, whatever happens
             long total = 0;
             try
@@ -126,6 +127,14 @@ internal sealed class ResourceCapture
             Enabled = false;
             return hook.Original(resource, stream);
         }
+    }
+
+    public string LastSkip = "";
+
+    private void Skip(string reason)
+    {
+        LastSkip = reason;
+        GameLog.Step("capture skipped: " + reason);
     }
 
     private bool ShouldCapture(string path, string ext)

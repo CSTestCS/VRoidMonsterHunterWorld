@@ -45,6 +45,7 @@ public sealed class NativePlugin : IPlugin
     private Key _toggleKey = Key.F7;
     private bool _animatedThisFrame;
     private int _spawnFailures;
+    private int _generation = -1;
 
     public PluginData Initialize() => new() { ImGuiWrappedInTreeNode = true };
 
@@ -109,24 +110,36 @@ public sealed class NativePlugin : IPlugin
         if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
         if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
 
-        _unit?.CheckOverride();
+        GameLog.Phase("update: hunter");
         _hunter.Update();
+        if (_hunter.Generation != _generation)
+        {
+            // new hunter object or new stage: the avatar unit may have been deleted with the old stage
+            _generation = _hunter.Generation;
+            _unit?.Forget();
+            _spawnFailures = 0;
+        }
+        if (_unit != null && _unit.Unit != null && !_unit.Alive) _unit.Forget();
+        if (_hunter.Valid) { GameLog.Phase("update: check avatar"); _unit?.CheckOverride(); }
+        GameLog.Phase("update: build");
         FinishBuild();
         if (_wantBuild && _build == null && _hunter.Valid && HasTemplates()) StartBuild();
 
         bool show = _settings.Enabled && _hunter.Valid;
         if (_unit != null && _unit.Unit == null && show && _hunter.Player != null && _spawnFailures < 3)
         {
+            GameLog.Phase("update: spawn avatar");
             if (!_unit.Create(_hunter.Player)) { _spawnFailures++; _status = _unit.Status; }
             else _parts.Exclude(_unit.Unit!.Instance);
         }
-        if (_hunter.Player != null) CoordMatrix.Probe(_hunter.Player, _hunter.Position, _hunter.Rotation, _hunter.Scale);
-        _unit?.SetVisible(show);
-        _parts.Update(_hunter.Player, _settings, show && _unit?.Unit != null);
+        if (_hunter.Valid) { GameLog.Phase("update: probe"); CoordMatrix.Probe(_hunter.Player!, _hunter.Position, _hunter.Rotation, _hunter.Scale); }
+        if (_hunter.Valid) { GameLog.Phase("update: avatar visibility"); _unit?.SetVisible(show); }
+        _parts.Update(_hunter, _settings, show && _unit?.Alive == true);
         _weather.Update(_settings, _parts, deltaTime);
         // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
         // avatar in place when that event does not fire (cutscenes, menus)
         if (show && !_animatedThisFrame) _unit?.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
+        GameLog.Phase("idle");
         _animatedThisFrame = false;
     }
 
@@ -138,11 +151,14 @@ public sealed class NativePlugin : IPlugin
     private void AnimationUpdate(Entity entity, AnimationId currentAnimation, float deltaTime)
     {
         if (_loadError != null) return;
-        if (_unit?.Unit == null || !_settings.Enabled || _hunter.Player == null || entity.Instance != _hunter.Player.Instance) return;
+        _hunter.NoteAnimation(entity.Instance);
+        if (_unit?.Unit == null || !_settings.Enabled || entity.Instance != _hunter.PlayerInstance) return;
+        GameLog.Phase("animation: hunter");
         GameLog.Step("drive after hunter animation");
         if (!_hunter.Update()) return;
         _unit.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
         _animatedThisFrame = true;
+        GameLog.Phase("idle");
     }
 
     // ---- building ------------------------------------------------------------------------------

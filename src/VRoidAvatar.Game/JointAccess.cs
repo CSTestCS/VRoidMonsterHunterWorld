@@ -29,18 +29,34 @@ internal sealed unsafe class JointAccess
     public static string Layout => _world >= 0 ? $"joint world matrix at 0x{_world:X}" : _world == -1 ? "joint world matrix not found (composing from local transforms)" : "not probed";
     public static long WorldOffset => _world;
 
-    /// <summary>(Re)reads the joint array of a model. Cheap when nothing changed.</summary>
+    private long _boundAt;
+    private nint _attempted;
+
+    /// <summary>Forgets the joint array (the model may have been rebuilt).</summary>
+    public void Reset() { Model = 0; First = 0; Count = 0; _attempted = 0; }
+
+    /// <summary>
+    /// (Re)reads the joint array of a model. The engine's getter functions are only called when the model
+    /// changed and then every few seconds; in between the cached array is used.
+    /// </summary>
     public bool Bind(MtObject model)
     {
-        GameLog.Step("bind hunter joints");
         if (model.Instance == 0) { Status = "no model"; return false; }
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        long freq = System.Diagnostics.Stopwatch.Frequency;
+        if (model.Instance == Model && Count > 0 && now - _boundAt < 5 * freq) return true;
+        if (model.Instance == _attempted && Count == 0 && now - _boundAt < freq) return false; // failed recently
+        _boundAt = now;
+        _attempted = model.Instance;
+        Count = 0; // until the array is confirmed again
+        GameLog.Step("bind hunter joints");
+        GameLog.Phase("bind joints");
         var prop = Reflect.Find(model, ArrayProperty);
         if (prop == null) { Status = $"{Reflect.ClassName(model)} has no joint array property"; return false; }
         int count = Reflect.ArrayCount(model, prop);
         if (count <= 0) { Status = "the model has no joints yet"; return false; }
         nint first = Reflect.ArrayPointer(model, prop, 0);
         if (!Reflect.IsReadable(first)) { Status = "joint array not readable"; return false; }
-        if (first == First && count == Count && model.Instance == Model) return true;
 
         // contiguous array? (checked on the second joint)
         if (count > 1 && Reflect.ArrayPointer(model, prop, 1) != first + JointSize)
