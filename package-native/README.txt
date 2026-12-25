@@ -110,7 +110,9 @@ GAME CRASHES?
 Remove (or rename) nativePC\plugins\CSharp\VRoidAvatarNative to play without the mod, and send
 nativePC\plugins\CSharp\VRoidAvatarNative\steps.log: the mod writes each risky step there before
 doing it, so its last line names the step the game crashed in. (steps.prev.log is the run
-before.) Please also send last-phase.txt from the same folder: it names what the mod was
+before.) Please also send startup.log and last-phase.txt from the same folder (startup.log
+shows how far the mod's own start got, even if the game crashed before steps.log was
+written): it names what the mod was
 doing at that moment, including work it repeats every frame.
 
 NOT TESTED IN THE GAME

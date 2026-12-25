@@ -45,14 +45,31 @@ internal sealed class HunterTracker
         _lastAnim = now;
     }
 
+    // sMhArea, looked up once the hunter exists (and at most every few seconds while it is not known)
+    private static MtObject? _area;
+    private static long _areaLookup;
+    private const int StageOffset = 0xD328; // as SharpPluginLoader's Area.CurrentStage
+
+    private static uint ReadStage()
+    {
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_area == null && now - _areaLookup > 5 * Ticks)
+        {
+            _areaLookup = now;
+            try { _area = SingletonManager.GetSingleton("sMhArea"); } catch { _area = null; }
+            GameLog.Step(_area is { Instance: not 0 } ? "area found" : "area not found");
+        }
+        if (_area == null || _area.Instance == 0) return uint.MaxValue - 1;
+        return _area.Get<uint>(StageOffset);
+    }
+
     public bool Update()
     {
         Valid = false;
         Stable = false;
         Player? player;
         try { player = Player.MainPlayer; } catch { player = null; }
-        uint stage;
-        try { stage = (uint)Area.CurrentStage; } catch { stage = uint.MaxValue - 1; }
+        uint stage = player != null && player.Instance != 0 ? ReadStage() : uint.MaxValue - 1;
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         nint instance = player?.Instance ?? 0;
         if (instance != _player || stage != _stage)

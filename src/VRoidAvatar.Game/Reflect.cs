@@ -15,19 +15,43 @@ internal static class GameLog
     private static string _phase = "";
     private static readonly byte[] _phaseBuffer = new byte[160];
 
+    public static readonly string Build =
+        (typeof(GameLog).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?").Split('+')[0];
+
+    /// <summary>
+    /// startup.log: one line per milestone of the mod's own start-up, appended (never replaced), so that even a
+    /// crash before the step log exists shows how far the mod got and which build ran.
+    /// </summary>
+    public static void Startup(string folder, string milestone)
+    {
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "startup.log"), $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} build {Build}: {milestone}\n");
+        }
+        catch { }
+    }
+
     public static void StartSteps(string folder)
     {
+        // each file on its own: a failure with one must not switch off the others
+        try { Directory.CreateDirectory(folder); } catch { }
+        string steps = Path.Combine(folder, "steps.log");
+        try { if (File.Exists(steps)) File.Copy(steps, Path.Combine(folder, "steps.prev.log"), true); } catch { }
+        try
+        {
+            File.WriteAllText(steps, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} start (build {Build})\n");
+            _stepFile = steps;
+        }
+        catch (Exception e) { Startup(folder, "could not write steps.log: " + e.Message); }
         try
         {
             // last-phase.txt: one line, overwritten in place on every phase change (unbuffered, so it is in
             // the OS file cache even if the game crashes right after)
             _phaseFile = new FileStream(Path.Combine(folder, "last-phase.txt"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1);
-            Directory.CreateDirectory(folder);
-            _stepFile = Path.Combine(folder, "steps.log");
-            if (File.Exists(_stepFile)) File.Copy(_stepFile, Path.Combine(folder, "steps.prev.log"), true);
-            File.WriteAllText(_stepFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} start\n");
         }
-        catch { _stepFile = null; }
+        catch (Exception e) { Startup(folder, "could not write last-phase.txt: " + e.Message); }
     }
 
     /// <summary>What the mod is doing right now (repeated work included): written over the previous phase.</summary>

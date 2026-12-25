@@ -69,13 +69,22 @@ public sealed class OverlayPlugin : IPlugin
     private int _frameCount;
     private string _windingStatus = "not measured", _depthStatus = "not measured";
 
-    public PluginData Initialize() => new() { ImGuiWrappedInTreeNode = true };
+    public PluginData Initialize()
+    {
+        GameLog.Startup(_paths.PluginDir, "loaded by SharpPluginLoader");
+        return new() { ImGuiWrappedInTreeNode = true };
+    }
 
     private string? _loadError;
 
+    private readonly System.Diagnostics.Stopwatch _sinceLoad = new();
+    private bool _firstUpdateLogged;
+
     public void OnLoad()
     {
-        try { Start(); }
+        GameLog.Startup(_paths.PluginDir, "OnLoad");
+        _sinceLoad.Start();
+        try { Start(); GameLog.Startup(_paths.PluginDir, "started"); }
         catch (Exception e)
         {
             // keep the plugin (and its menu) alive so the error can be seen in game
@@ -87,6 +96,7 @@ public sealed class OverlayPlugin : IPlugin
     private void Start()
     {
         GameLog.StartSteps(_paths.PluginDir);
+        GameLog.Startup(_paths.PluginDir, "logging ready");
         GameLog.Step("plugin start");
         GameLog.Tag = "[VRoidAvatar renderer]";
         Directory.CreateDirectory(_paths.AvatarDir);
@@ -140,8 +150,10 @@ public sealed class OverlayPlugin : IPlugin
 
     private void Update(float deltaTime)
     {
+        if (!_firstUpdateLogged) { _firstUpdateLogged = true; GameLog.Startup(_paths.PluginDir, "first update"); }
         GameLog.Step("first update");
         if (_loadError != null) return;
+        if (_sinceLoad.Elapsed.TotalSeconds < 3) return; // let the game finish starting before doing anything
         // the drawing hooks go in once the game has been running for a few seconds (its renderer is up by then),
         // not while the game is still starting
         if (!_hookTried && ++_updates > 300)

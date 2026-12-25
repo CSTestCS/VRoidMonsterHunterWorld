@@ -47,13 +47,22 @@ public sealed class NativePlugin : IPlugin
     private int _spawnFailures;
     private int _generation = -1;
 
-    public PluginData Initialize() => new() { ImGuiWrappedInTreeNode = true };
+    public PluginData Initialize()
+    {
+        GameLog.Startup(_paths.PluginDir, "loaded by SharpPluginLoader");
+        return new() { ImGuiWrappedInTreeNode = true };
+    }
 
     private string? _loadError;
 
+    private readonly System.Diagnostics.Stopwatch _sinceLoad = new();
+    private bool _firstUpdateLogged;
+
     public void OnLoad()
     {
-        try { Start(); }
+        GameLog.Startup(_paths.PluginDir, "OnLoad");
+        _sinceLoad.Start();
+        try { Start(); GameLog.Startup(_paths.PluginDir, "started"); }
         catch (Exception e)
         {
             // keep the plugin (and its menu) alive so the error can be seen in game
@@ -65,6 +74,7 @@ public sealed class NativePlugin : IPlugin
     private void Start()
     {
         GameLog.StartSteps(_paths.PluginDir);
+        GameLog.Startup(_paths.PluginDir, "logging ready");
         GameLog.Step("plugin start");
         GameLog.Tag = "[VRoidAvatar native]";
         Directory.CreateDirectory(_paths.AvatarDir);
@@ -105,8 +115,10 @@ public sealed class NativePlugin : IPlugin
 
     private void Update(float deltaTime)
     {
+        if (!_firstUpdateLogged) { _firstUpdateLogged = true; GameLog.Startup(_paths.PluginDir, "first update"); }
         GameLog.Step("first update");
         if (_loadError != null) return;
+        if (_sinceLoad.Elapsed.TotalSeconds < 3) return; // let the game finish starting before doing anything
         if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
         if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
 
