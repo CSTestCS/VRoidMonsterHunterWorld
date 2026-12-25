@@ -43,8 +43,6 @@ internal sealed unsafe class HunterParts
     private static HashSet<long>? _parentCandidates;
     private static int _parentSamples;
 
-    private (nint Instance, nint VTable) _hunterHidden;
-
     public void Exclude(nint unit) { if (unit != 0) _exclude.Add(unit); }
 
     /// <summary>Rescans now and then; applies the hide flags every frame (the game may reset them).</summary>
@@ -62,12 +60,13 @@ internal sealed unsafe class HunterParts
         if (!hunter.Stable || player == null) return;
         if (_frame++ % 90 == 0) { GameLog.Phase("scan hunter parts"); Scan(player); }
         GameLog.Phase("hide hunter parts");
+        bool recheck = _frame % 30 == 2;
         foreach (var part in Parts)
         {
             if (!Alive(part)) continue;
             bool hide = avatarVisible && ShouldHide(part.Kind, s);
-            if (hide && part.Unit.Draw) { part.Unit.Draw = false; part.HiddenByUs = true; _hidden[part.Unit.Instance] = part.VTable; }
-            else if (!hide && part.HiddenByUs) { part.Unit.Draw = true; part.HiddenByUs = false; _hidden.Remove(part.Unit.Instance); }
+            if (hide && (!part.HiddenByUs || recheck)) Hide(part);
+            else if (!hide && part.HiddenByUs) Show(part);
         }
         if (_frame % 6 == 1) { GameLog.Phase("read hunter wetness"); ReadWeather(player); }
     }
@@ -84,18 +83,74 @@ internal sealed unsafe class HunterParts
     /// <summary>Shows again every part this mod hid that still exists.</summary>
     public void RestoreAll(MtObject? player = null)
     {
-        if (player is Unit u && _hunterHidden.Instance == u.Instance && *(nint*)u.Instance == _hunterHidden.VTable)
-        {
-            try { u.Draw = true; } catch { }
-        }
-        _hunterHidden = default;
         foreach (var part in Parts)
         {
             if (!part.HiddenByUs) continue;
-            try { if (Alive(part)) part.Unit.Draw = true; } catch { }
+            try { if (Alive(part)) Show(part); } catch { }
             part.HiddenByUs = false;
         }
         _hidden.Clear();
+    }
+
+    // ---- hiding ---------------------------------------------------------------------------------------
+    // The game re-sets the draw flag of the hunter's pieces every frame, so they are hidden instead by
+    // switching off all their mesh groups ("PartsDisp") with the model's own "AllOff" action ("AllOn" shows
+    // them again); the result is read back through PartsDisp. The action is only called if its address lies
+    // in the game's code, and if switching off does not take, hiding is not tried again this session.
+
+    public static string HideStatus { get; private set; } = "not tried yet";
+    private static int _hideWorks; // 0 unknown, 1 works, -1 does not
+
+    private static bool InGameCode(nint f) => f >= 0x140001000 && f < 0x150000000;
+
+    private static bool CallAction(Unit u, string name)
+    {
+        var p = Reflect.Find(u, name);
+        if (p == null || p.Offset >= 0 || p.Getter == 0 || !InGameCode(p.Getter)) return false;
+        ((delegate* unmanaged<nint, void>)p.Getter)(u.Instance);
+        return true;
+    }
+
+    /// <summary>Whether any of the model's mesh groups is shown (null if that cannot be read).</summary>
+    private static bool? AnyShown(Unit u)
+    {
+        var p = Reflect.Find(u, "PartsDisp");
+        if (p == null || !p.IsArray || !p.IsProperty || p.Getter == 0 || !InGameCode(p.Getter)) return null;
+        int n = Reflect.ArrayCount(u, p);
+        if (n <= 0) return null;
+        for (int i = 0; i < Math.Min(n, 256); i++)
+            if (((delegate* unmanaged<nint, uint, byte>)p.Getter)(u.Instance, (uint)i) != 0) return true;
+        return false;
+    }
+
+    private void Hide(HunterPart part)
+    {
+        if (_hideWorks < 0) return;
+        var u = part.Unit;
+        bool? before = AnyShown(u);
+        if (before == false) return;   // already off (hidden by us earlier, or by the game itself)
+        if (before == null) { _hideWorks = -1; HideStatus = $"{part.Class} has no readable mesh-group list; hiding is off"; return; }
+        GameLog.Step("hide a hunter part");
+        if (!CallAction(u, "AllOff")) { _hideWorks = -1; HideStatus = $"{part.Class} has no usable hide action; hiding is off"; return; }
+        if (AnyShown(u) != false)
+        {
+            _hideWorks = -1;
+            HideStatus = $"the hide action did not switch {part.Kind} off; hiding is off";
+            GameLog.Step("hiding did not take");
+            return;
+        }
+        if (_hideWorks == 0) GameLog.Step("hiding works");
+        _hideWorks = 1;
+        HideStatus = "working (mesh groups switched off)";
+        part.HiddenByUs = true;
+        _hidden[u.Instance] = part.VTable;
+    }
+
+    private void Show(HunterPart part)
+    {
+        CallAction(part.Unit, "AllOn");
+        part.HiddenByUs = false;
+        _hidden.Remove(part.Unit.Instance);
     }
 
     // per class (by vtable): is it a model, and how many bytes the object has (reads stay inside it)
@@ -126,7 +181,7 @@ internal sealed unsafe class HunterParts
                 if (guard++ > 4096) break;
                 if (u.Instance == 0 || u.Instance == player.Instance || _exclude.Contains(u.Instance)) continue;
                 var (isModel, size) = Info(u);
-                if (isModel) models.Add((u, Math.Min(size, 0x600)));
+                if (isModel) models.Add((u, size));
             }
         }
         if (_parentOffset < 0 && !LearnParentOffset(player, models)) { Parts.Clear(); return; }
@@ -139,7 +194,7 @@ internal sealed unsafe class HunterParts
         {
             foreach (var (u, size) in models)
             {
-                if (taken.Contains(u.Instance) || _parentOffset + 8 > size) continue;
+                if (taken.Contains(u.Instance) || _parentOffset + 8 > Math.Min(size, 0x600)) continue;
                 nint parent = *(nint*)(u.Instance + _parentOffset);
                 if (!parents.Contains(parent)) continue;
                 if (!previous.TryGetValue(u.Instance, out var part))
@@ -157,33 +212,53 @@ internal sealed unsafe class HunterParts
             foreach (var f in found) parents.Add(f.Unit.Instance);
         }
 
-        // Pieces attached some other way (helm, body, face, hair): player models standing where the hunter is.
-        // Their model file is read directly once the field holding it is known (learned from the parts above).
+        // Pieces attached some other way: the face holds the hunter in another field, and the helm and hair hang
+        // from the face. A player model (pl\...) that holds a pointer to the hunter or to one of its pieces belongs
+        // to this hunter (other hunters' pieces point at their own hunter). Model files are read directly once
+        // the field holding them is known (learned from the parts above).
         LearnModelOffset(found);
         if (_modelOffset >= 0)
         {
-            var at = player.Get<System.Numerics.Vector3>(0x160);
-            foreach (var (u, size) in models)
+            for (int pass = 0; pass < 4; pass++)
             {
-                if (taken.Contains(u.Instance) || _modelOffset + 8 > size || size < 0x170) continue;
-                if (System.Numerics.Vector3.Distance(u.Get<System.Numerics.Vector3>(0x160), at) > NearHunter) continue;
-                string path = PathAt(u);
-                if (!path.StartsWith("pl\\")) continue;
-                if (!previous.TryGetValue(u.Instance, out var part))
+                bool added = false;
+                foreach (var (u, size) in models)
                 {
-                    part = new HunterPart { Unit = u, VTable = *(nint*)u.Instance, Class = Reflect.ClassName(u), Path = path };
-                    part.Kind = HunterPartKinds.Classify(path, part.Class);
-                    if (_hidden.TryGetValue(u.Instance, out var vt) && vt == part.VTable) part.HiddenByUs = true;
+                    if (taken.Contains(u.Instance)) continue;
+                    string path = PathAt(u, size);
+                    if (!path.StartsWith("pl\\")) continue;
+                    if (!HoldsPointer(u, size, parents)) continue;
+                    found.Add(Make(u, path, previous));
+                    taken.Add(u.Instance);
+                    parents.Add(u.Instance);
+                    added = true;
                 }
-                found.Add(part);
-                taken.Add(u.Instance);
+                if (!added) break;
             }
         }
+        // the hunter object itself draws the body armour
+        if (player is Unit pu && PathAt(pu, 0x600).StartsWith("pl\\"))
+            found.Add(Make(pu, PathAt(pu, 0x600), previous));   // last: hiding is first tried on an armour piece
         Parts.Clear();
         Parts.AddRange(found);
     }
 
-    private const float NearHunter = 40f;
+    private HunterPart Make(Unit u, string path, Dictionary<nint, HunterPart> previous)
+    {
+        if (previous.TryGetValue(u.Instance, out var part)) return part;
+        part = new HunterPart { Unit = u, VTable = *(nint*)u.Instance, Class = Reflect.ClassName(u), Path = path };
+        part.Kind = HunterPartKinds.Classify(path, part.Class);
+        if (_hidden.TryGetValue(u.Instance, out var vt) && vt == part.VTable) part.HiddenByUs = true;
+        return part;
+    }
+
+    private static bool HoldsPointer(Unit u, long size, HashSet<nint> targets)
+    {
+        long end = Math.Min(size, 0x2000);
+        for (long off = 0x10; off + 8 <= end; off += 8)
+            if (targets.Contains(*(nint*)(u.Instance + off))) return true;
+        return false;
+    }
 
     // field offset of uModel's model resource pointer, learned from the "mpModel" getter on the hunter's parts
     private static long _modelOffset = -1;
@@ -210,9 +285,9 @@ internal sealed unsafe class HunterParts
         }
     }
 
-    private static string PathAt(Unit u)
+    private static string PathAt(Unit u, long size = 0x600)
     {
-        if (_modelOffset < 0) return "";
+        if (_modelOffset < 0 || _modelOffset + 8 > size) return "";
         nint model = *(nint*)(u.Instance + _modelOffset);
         if (model == 0 || !Reflect.IsReadable(model)) return "";
         try { return TemplateStore.Normalize(new Resource(model, true).FilePath); } catch { return ""; }
@@ -336,7 +411,7 @@ internal static class HunterPartKinds
         var part = TemplateStore.EquipPart(TemplateStore.StripExtension(path));
         if (part != null) return part;
         if (path.StartsWith("wp\\") || cls.StartsWith("uWeapon") || cls.Contains("Weapon")) return "weapon";
-        if (path.Contains("\\face\\") || cls == "uPlFace") return "face";
+        if (path.Contains("\\face\\") || path.Contains("f_face") || path.Contains("m_face") || cls == "uFacialModel" || cls == "uPlFace") return "face";
         if (path.Contains("\\hair\\")) return "hair";
         if (path.Contains("_equip\\")) return "body";
         return "other";

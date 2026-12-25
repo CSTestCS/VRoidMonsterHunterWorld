@@ -196,11 +196,13 @@ public static class NativeModelBuilder
         Trailing = (byte[])template.Trailing.Clone(),
     };
 
-    /// <summary>Back faces for double-sided materials, then parts of at most 65535 vertices.</summary>
+    /// <summary>Triangles in the game's winding, back faces for double-sided materials, then parts of at most 65535 vertices.</summary>
     public static List<Mod3MeshPart> Split(AvatarSubmesh sm)
     {
         int n = sm.Positions.Length;
-        var tris = new List<int>(sm.Indices);
+        // glTF front faces wind counter-clockwise; the game's front faces wind the other way
+        var tris = new List<int>(sm.Indices.Length * (sm.DoubleSided ? 2 : 1));
+        for (int i = 0; i + 2 < sm.Indices.Length; i += 3) { tris.Add(sm.Indices[i]); tris.Add(sm.Indices[i + 2]); tris.Add(sm.Indices[i + 1]); }
         if (sm.DoubleSided)
         {
             int front = tris.Count;
