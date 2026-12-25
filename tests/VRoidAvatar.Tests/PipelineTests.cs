@@ -406,3 +406,62 @@ public class SettingsTests
         Assert.True(springs.JointCount > 0);
     }
 }
+
+public class WindingTests
+{
+    private static Mod3File Grid(bool reversed)
+    {
+        // a 12x12 grid in the XY plane, normals +Z, wound counter-clockwise seen from +Z unless reversed
+        var part = new Mod3MeshPart();
+        var pos = new List<Vector3>(); var idx = new List<ushort>();
+        for (int y = 0; y < 12; y++) for (int x = 0; x < 12; x++) pos.Add(new Vector3(x, y, 0));
+        for (int y = 0; y < 11; y++) for (int x = 0; x < 11; x++)
+        {
+            ushort a = (ushort)(y * 12 + x), b = (ushort)(a + 1), c = (ushort)(a + 12);
+            if (reversed) { idx.Add(a); idx.Add(c); idx.Add(b); } else { idx.Add(a); idx.Add(b); idx.Add(c); }
+        }
+        part.Positions = pos.ToArray();
+        part.Normals = pos.Select(_ => Vector3.UnitZ).ToArray();
+        part.Indices = idx.ToArray();
+        var m = new Mod3File();
+        m.Meshes.Add(part);
+        return m;
+    }
+
+    [Fact]
+    public void WindingIsTakenFromTheHuntersModel()
+    {
+        Assert.False(NativeModelBuilder.GameWinding(Grid(false)).Flip);
+        Assert.True(NativeModelBuilder.GameWinding(Grid(true)).Flip);
+        Assert.False(NativeModelBuilder.GameWinding(new Mod3File()).Flip);
+    }
+
+    [Fact]
+    public void BackFacesSitInsideAndFaceInward()
+    {
+        var sm = new AvatarSubmesh
+        {
+            DoubleSided = true,
+            Positions = new[] { Vector3.Zero, Vector3.UnitX, Vector3.UnitY },
+            Normals = new[] { Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ },
+            Tangents = new[] { new Vector4(1, 0, 0, 1), new Vector4(1, 0, 0, 1), new Vector4(1, 0, 0, 1) },
+            Uvs = new Vector2[3], Bones = new int[12], Weights = Enumerable.Repeat(0.25f, 12).ToArray(),
+            Indices = new[] { 0, 1, 2 },
+        };
+        foreach (bool flip in new[] { false, true })
+        {
+            var part = NativeModelBuilder.Split(sm, flip).Single();
+            Assert.Equal(6, part.Positions.Length);
+            Assert.Equal(6, part.Indices.Length);
+            for (int t = 0; t < 2; t++)
+            {
+                var p = part.Indices.Skip(t * 3).Take(3).Select(i => part.Positions[i]).ToArray();
+                var n = part.Normals[part.Indices[t * 3]];
+                var face = Vector3.Cross(p[1] - p[0], p[2] - p[0]);
+                // the corner order agrees with the normal unless flipped, for front and back alike
+                Assert.Equal(!flip, Vector3.Dot(face, n) > 0);
+                if (n.Z < 0) Assert.All(p, q => Assert.Equal(-NativeModelBuilder.BackFaceInset, q.Z, 4));
+            }
+        }
+    }
+}

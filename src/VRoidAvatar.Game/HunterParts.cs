@@ -184,7 +184,7 @@ internal sealed unsafe class HunterParts
                 if (isModel) models.Add((u, size));
             }
         }
-        if (_parentOffset < 0 && !LearnParentOffset(player, models)) { Parts.Clear(); return; }
+        if (_parentOffset < 0) LearnParentOffset(player, models);   // the search below works without it too
 
         var found = new List<HunterPart>();
         var taken = new HashSet<nint>();
@@ -194,7 +194,7 @@ internal sealed unsafe class HunterParts
         {
             foreach (var (u, size) in models)
             {
-                if (taken.Contains(u.Instance) || _parentOffset + 8 > Math.Min(size, 0x600)) continue;
+                if (_parentOffset < 0 || taken.Contains(u.Instance) || _parentOffset + 8 > Math.Min(size, 0x600)) continue;
                 nint parent = *(nint*)(u.Instance + _parentOffset);
                 if (!parents.Contains(parent)) continue;
                 if (!previous.TryGetValue(u.Instance, out var part))
@@ -216,6 +216,7 @@ internal sealed unsafe class HunterParts
         // from the face. A player model (pl\...) that holds a pointer to the hunter or to one of its pieces belongs
         // to this hunter (other hunters' pieces point at their own hunter). Model files are read directly once
         // the field holding them is known (learned from the parts above).
+        if (_modelOffset < 0 && player is Unit hu) TryKnownModelOffset(hu);
         LearnModelOffset(found);
         if (_modelOffset >= 0)
         {
@@ -334,6 +335,24 @@ internal sealed unsafe class HunterParts
     /// offsets that hold the hunter's address in several models are candidates, and the "mpParent" getter is
     /// called on one of those models only (one of the hunter's own parts) to pick the right one.
     /// </summary>
+    private const long KnownParentOffset = 0x548, KnownModelOffset = 0x2A0;
+    private static int _parentTries;
+
+    /// <summary>The model-file field seen in this game version, accepted if the hunter's own model is found there.</summary>
+    private static void TryKnownModelOffset(Unit hunter)
+    {
+        nint model = *(nint*)(hunter.Instance + KnownModelOffset);
+        if (model == 0 || !Reflect.IsReadable(model)) return;
+        try
+        {
+            var path = TemplateStore.Normalize(new Resource(model, true).FilePath);
+            if (!path.StartsWith("pl\\")) return;
+        }
+        catch { return; }
+        _modelOffset = KnownModelOffset;
+        GameLog.Step("model resource pointer found");
+    }
+
     private static bool LearnParentOffset(MtObject player, List<(Unit Unit, long Size)> models)
     {
         GameLog.Phase("learn parent pointer");
@@ -347,11 +366,15 @@ internal sealed unsafe class HunterParts
             if (any) sample ??= (u, size);
         }
         var candidates = counts.Where(kv => kv.Value >= 2).Select(kv => kv.Key).ToHashSet();
-        if (candidates.Count == 0 || sample == null) return false;
+        if (candidates.Count == 0) return false;
+        if (candidates.Contains(KnownParentOffset)) candidates = new HashSet<long> { KnownParentOffset };   // as seen in this game version
         if (candidates.Count > 1)
         {
+            // ask the engine about a different model each time (one that holds the hunter at a candidate field)
+            var samples = models.Where(m => candidates.Any(off => off + 8 <= m.Size && *(nint*)(m.Unit.Instance + off) == player.Instance)).ToList();
+            if (samples.Count == 0) return false;
+            var (su, ssize) = samples[_parentTries++ % samples.Count];
             GameLog.Step("ask the engine for one part's parent");
-            var (su, ssize) = sample.Value;
             nint parent = Reflect.GetPointer(su, "mpParent");
             if (parent != player.Instance) return false;
             candidates.RemoveWhere(off => off + 8 > ssize || *(nint*)(su.Instance + off) != parent);

@@ -40,6 +40,8 @@ public sealed class NativeBuildResult
 public static class NativeModelBuilder
 {
     public const int MaxBones = 255;
+    /// <summary>How far (game units, centimetres) back faces of double-sided surfaces are set inside.</summary>
+    public const float BackFaceInset = 0.1f;
 
     public static NativeBuildResult Build(NativeBuildRequest req)
     {
@@ -81,10 +83,12 @@ public static class NativeModelBuilder
         WriteSkeleton(rig, model);
         model.Materials.AddRange(mats.MaterialNames);
         var flags = template.MeshHeaders.FirstOrDefault()?.Flags ?? new Mod3MeshFlags();
+        var (flip, windingNote) = GameWinding(template);
+        res.Log.Add(windingNote);
         foreach (var sm in mesh.Submeshes)
         {
             int matIndex = sm.Material >= 0 && sm.Material < mats.MaterialNames.Count ? sm.Material : 0;
-            foreach (var part in Split(sm))
+            foreach (var part in Split(sm, flip))
             {
                 part.Material = matIndex;
                 part.Flags = flags.Clone();
@@ -196,13 +200,41 @@ public static class NativeModelBuilder
         Trailing = (byte[])template.Trailing.Clone(),
     };
 
-    /// <summary>Triangles in the game's winding, back faces for double-sided materials, then parts of at most 65535 vertices.</summary>
-    public static List<Mod3MeshPart> Split(AvatarSubmesh sm)
+    /// <summary>
+    /// Whether the game's models wind their front faces the other way from glTF, measured on the hunter's own
+    /// model: for each triangle, does the face normal from the corner order agree with the vertex normals?
+    /// </summary>
+    public static (bool Flip, string Note) GameWinding(Mod3File template)
+    {
+        long agree = 0, disagree = 0;
+        foreach (var m in template.Meshes)
+        {
+            for (int i = 0; i + 2 < m.Indices.Length && agree + disagree < 200000; i += 3)
+            {
+                int a = m.Indices[i], b = m.Indices[i + 1], c = m.Indices[i + 2];
+                if (a >= m.Positions.Length || b >= m.Positions.Length || c >= m.Positions.Length) continue;
+                var face = Vector3.Cross(m.Positions[b] - m.Positions[a], m.Positions[c] - m.Positions[a]);
+                if (face.LengthSquared() < 1e-12f) continue;
+                float d = Vector3.Dot(face, m.Normals[a] + m.Normals[b] + m.Normals[c]);
+                if (d > 0) agree++; else if (d < 0) disagree++;
+            }
+        }
+        if (agree + disagree < 100) return (false, "Triangle winding: hunter model has no readable geometry, glTF winding kept");
+        bool flip = disagree > agree;
+        return (flip, $"Triangle winding: {(flip ? "reversed to match" : "same as")} the hunter's model ({agree} agree, {disagree} disagree)");
+    }
+
+    /// <summary>Back faces for double-sided materials (set slightly inside), then parts of at most 65535 vertices.</summary>
+    public static List<Mod3MeshPart> Split(AvatarSubmesh sm, bool flip = false)
     {
         int n = sm.Positions.Length;
-        // glTF front faces wind counter-clockwise; the game's front faces wind the other way
         var tris = new List<int>(sm.Indices.Length * (sm.DoubleSided ? 2 : 1));
-        for (int i = 0; i + 2 < sm.Indices.Length; i += 3) { tris.Add(sm.Indices[i]); tris.Add(sm.Indices[i + 2]); tris.Add(sm.Indices[i + 1]); }
+        for (int i = 0; i + 2 < sm.Indices.Length; i += 3)
+        {
+            tris.Add(sm.Indices[i]);
+            tris.Add(sm.Indices[flip ? i + 2 : i + 1]);
+            tris.Add(sm.Indices[flip ? i + 1 : i + 2]);
+        }
         if (sm.DoubleSided)
         {
             int front = tris.Count;
@@ -245,7 +277,9 @@ public static class NativeModelBuilder
             int src = order[i];
             bool back = src >= n;
             int s = back ? src - n : src;
-            m.Positions[i] = sm.Positions[s];
+            // back faces sit 1 mm inside: where the game draws both sides of a surface, the outside wins the
+            // depth test instead of the back copy with its reversed normals (which looked hollow)
+            m.Positions[i] = back ? sm.Positions[s] - sm.Normals[s] * BackFaceInset : sm.Positions[s];
             m.Normals[i] = back ? -sm.Normals[s] : sm.Normals[s];
             m.Tangents[i] = back ? new Vector4(sm.Tangents[s].X, sm.Tangents[s].Y, sm.Tangents[s].Z, -sm.Tangents[s].W) : sm.Tangents[s];
             m.Uvs[i] = sm.Uvs[s];
