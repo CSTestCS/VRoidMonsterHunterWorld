@@ -58,7 +58,8 @@ public sealed class LightingSettings
     public float Toon { get; set; } = 0.5f;
     public float RimLight { get; set; } = 0.25f;
     /// <summary>Hide the avatar behind scenery using the game's depth buffer.</summary>
-    public bool SceneryOcclusion { get; set; } = true;
+    /// <summary>Experimental: hide the avatar behind scenery using the game's depth buffer (hooks a D3D11 call).</summary>
+    public bool HideBehindScenery { get; set; }
     /// <summary>Depth test direction of the game's depth buffer: Auto, Normal or Reversed.</summary>
     public string DepthMode { get; set; } = "Auto";
 }

@@ -17,7 +17,7 @@ internal sealed class ResourceCapture
     // MT's LoadFrom returns a C++ bool (one byte): declared as byte so no BOOL marshalling is involved
     private delegate byte LoadFromDelegate(nint resource, nint stream);
 
-    public string[] Extensions = { "mod3", "mrl3", "tex" };
+    public string[] Extensions = { "mod3", "mrl3" };
 
     private readonly TemplateStore _store;
     private readonly ConcurrentDictionary<uint, byte> _seenDti = new();
@@ -80,40 +80,52 @@ internal sealed class ResourceCapture
         }
         catch { return hook.Original(resource, stream); }
 
-        byte[]? data = null;
+        // The game's stream is never handed back after being read (MT streams number their seek origins
+        // differently, and archive streams may not rewind at all). Instead the file is read once into a pinned
+        // buffer and the game loads from an in-memory stream over exactly those bytes.
+        byte[] buffer;
+        MtMemoryStream? mem;
         try
         {
             GameLog.Step($"first capture of a .{ext} file");
             var s = new MtStream(stream);
-            // only seekable streams are copied: the stream is rewound so the game reads exactly what it would have
-            if (!s.IsSeekable || !s.IsReadable) return hook.Original(resource, stream);
-            long start = s.Position;
-            data = ReadAll(s);
-            s.Seek(start, SeekOrigin.Begin);
-            if (s.Position != start) { Enabled = false; Log.Error($"{GameLog.Tag} stream rewind failed; capture disabled"); }
+            if (!s.IsReadable) return hook.Original(resource, stream);
+            long length = s.Length - s.Position;
+            if (length <= 0 || length > 256L << 20) return hook.Original(resource, stream);
+            buffer = GC.AllocateArray<byte>((int)length, pinned: true);   // never moves while the game reads it
+            mem = MtMemoryStream.Create(buffer);
+            if (mem == null || mem.Instance == 0) { Enabled = false; return hook.Original(resource, stream); }
+            // from here on the game's stream is consumed: the game must get the memory stream, whatever happens
+            long total = 0;
+            try
+            {
+                while (total < length)
+                {
+                    long n = s.Read(buffer.AsSpan((int)total), length - total);
+                    if (n <= 0) break;
+                    total += n;
+                }
+            }
+            catch (Exception e) { Safe.Report($"reading {path}", e); }
+            if (total != length)
+            {
+                Log.Warn($"{GameLog.Tag} {path}: read {total} of {length} bytes; capture disabled");
+                Enabled = false;
+            }
+            GameLog.Step($"game loads a .{ext} file from the copy");
+            byte result = hook.Original(resource, mem.Instance);
+            GameLog.Step($"game loaded a .{ext} file from the copy");
+            if (result != 0 && total == length) { var copy = buffer; _ = Task.Run(() => Store(path, ext, copy)); }
+            mem.Dispose();   // the game has finished reading (LoadFrom is synchronous for models and materials)
+            GC.KeepAlive(buffer);
+            return result;
         }
         catch (Exception e)
         {
-            Log.Warn($"{GameLog.Tag} capture of {path} failed: {e.Message}");
-            data = null;
+            Safe.Report($"capture of {path}", e);
+            Enabled = false;
+            return hook.Original(resource, stream);
         }
-        byte result = hook.Original(resource, stream);
-        if (data != null && result != 0) { var d = data; _ = Task.Run(() => Store(path, ext, d)); }
-        return result;
-    }
-
-    private static byte[] ReadAll(MtStream s)
-    {
-        using var ms = new MemoryStream();
-        var buffer = new byte[1 << 16];
-        while (true)
-        {
-            long n = s.Read(buffer, buffer.Length);
-            if (n <= 0) break;
-            ms.Write(buffer, 0, (int)n);
-            if (ms.Length > 256 << 20) throw new IOException("file too large");
-        }
-        return ms.ToArray();
     }
 
     private bool ShouldCapture(string path, string ext)

@@ -67,13 +67,17 @@ internal sealed unsafe class AvatarRenderer : IDisposable
             Com.AddRef(device);
             _device = new Device(device);
             _ctx = new Context(_device.GetImmediateContext());
+            GameLog.Step("renderer: compile shaders");
             Compile();
+            GameLog.Step("renderer: create states");
             CreateStates();
+            GameLog.Step("renderer: default textures");
             _frameCb = CreateConstantBuffer(Marshal.SizeOf<FrameCb>());
             _white = SolidTexture(255, 255, 255, 255, true);
             _flat = SolidTexture(128, 128, 255, 255, false);
             _black = SolidTexture(0, 0, 0, 255, true);
             Status = "ready";
+            GameLog.Step("renderer ready");
             return true;
         }
         catch (Exception e)

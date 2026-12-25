@@ -11,7 +11,8 @@ Shading follows the game:
   - the game's sun direction and colour and its sky / ground light (or a manual sun),
   - wet: darker, glossier surfaces when your hunter is wet (water, rain),
   - snow: snow settles on upward-facing surfaces when your hunter collects snow,
-  - the avatar hides behind scenery using the game's depth buffer.
+  - optionally (experimental, off by default) the avatar hides behind scenery using the
+    game's depth buffer.
 How much each material reacts to water and snow comes from its surface type (skin, hair,
 cloth, leather, metal...).
 
@@ -71,7 +72,7 @@ IN-GAME MENU
 Avatar               pick an avatar; "Apply changes" reloads it with new size / material settings.
 Size & position      size (1 = the hunter's height), raise / lower, forward / back, left / right.
 Lighting             use the game's sun and sky light (or set a sun by hand), brightness,
-                     ambient light, toon shading, rim light, hide behind scenery.
+                     ambient light, toon shading, rim light, hide behind scenery (experimental).
 Materials            surface type per part: Skin, Face, Hair, Cloth, Thin cloth, Leather, Metal,
                      Glossy, Fur, Eye, Unlit, Hidden ("Auto" guesses from VRoid Studio's names),
                      roughness and glow.
@@ -87,6 +88,9 @@ Troubleshooting      depth direction (Auto / Normal / Reversed), status of the h
 LIMITATIONS
 -----------
 - DirectX 11 only. In DirectX 12 mode the menu says so and nothing is drawn.
+- By default the avatar is drawn in front of scenery (walls, rocks and monsters between the
+  camera and your hunter do not hide it). "Hide behind scenery (experimental)" uses the
+  game's depth buffer instead; turn it off again if the game becomes unstable.
 - The avatar is drawn when the frame is finished, so it is drawn over the game's HUD where
   the two overlap (the same as most overlay renderers). It does not cast shadows onto the
   world and does not get the game's post-processing (depth of field, motion blur).
@@ -118,9 +122,9 @@ This mod was written and unit-tested without running Monster Hunter: World. The 
 fitting, the posing and the physics are tested; the parts that talk to the running game are
 untested, in particular:
   - reading the hunter's joints every frame,
-  - finding the game's depth buffer and its depth direction (if the avatar is hidden or shows
-    through walls, set Troubleshooting > Depth direction by hand, or untick "Hide behind
-    scenery"),
+  - the experimental scenery option: finding the game's depth buffer and its depth direction
+    (if the avatar is hidden or shows through walls, set Troubleshooting > Depth direction by
+    hand, or untick "Hide behind scenery"),
   - the front-face direction, which the mod measures from the camera every few seconds,
   - reading the game's sun / sky light and the hunter's wetness / snow.
 The Troubleshooting section shows what the mod found. If something looks wrong, press F7 and

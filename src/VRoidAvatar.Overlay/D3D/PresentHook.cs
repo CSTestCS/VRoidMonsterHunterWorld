@@ -5,38 +5,41 @@ using VRoidAvatar.Game;
 namespace VRoidAvatar.Overlay.D3D;
 
 /// <summary>
-/// Hooks the swap chain's Present (to draw the avatar into the finished frame) and ResizeBuffers, found
-/// through a throw-away swap chain on a hidden window. When the occlusion option is on, it also watches
-/// which depth buffer the game binds at full resolution, and the value it clears it to (which tells normal
-/// from reversed depth). Only drawing is affected; no game data is read or written here.
+/// Hooks the swap chain's Present (to draw the avatar into the finished frame) and ResizeBuffers, found through
+/// a throw-away swap chain on a hidden window. Optionally (experimental, off by default) it also hooks
+/// ClearDepthStencilView to find the game's full-resolution depth buffer for scenery occlusion. Only drawing is
+/// affected; no game data is read or written here.
 /// </summary>
 internal sealed unsafe class PresentHook : IDisposable
 {
     private delegate int PresentDelegate(nint swapChain, uint syncInterval, uint flags);
     private delegate int ResizeBuffersDelegate(nint swapChain, uint count, uint width, uint height, uint format, uint flags);
-    private delegate void SetTargetsDelegate(nint ctx, uint count, nint* rtvs, nint dsv);
     private delegate void ClearDepthDelegate(nint ctx, nint dsv, uint flags, float depth, byte stencil);
 
     private Hook<PresentDelegate>? _present;
     private Hook<ResizeBuffersDelegate>? _resize;
-    private Hook<SetTargetsDelegate>? _setTargets;
     private Hook<ClearDepthDelegate>? _clearDepth;
+    private nint _clearDepthAddress;
 
     public readonly AvatarRenderer Renderer = new();
     public string Status = "not hooked";
     public bool IsD3D12 { get; private set; }
+    public bool Ready => _device != 0;
     public Action<nint>? OnFrame;   // called inside Present with the swap chain (render thread)
 
     private nint _device;
     private bool _failed;
-    private uint _width, _height;
+    private int _framesAfterInit;
 
-    // depth tracking
-    private nint _candidateDsv, _frameDsv;
+    // depth tracking (experimental): the last full-resolution depth buffer the game cleared, with a reference held
+    private readonly object _depthLock = new();
     private readonly Dictionary<nint, bool> _dsvFullRes = new();
-    private readonly Dictionary<nint, float> _clearValue = new();
-    public bool TrackDepth = true;
-    public float? GameDepthClear { get; private set; }
+    private nint _gameDsv;
+    private float _gameClear = float.NaN;
+    private volatile uint _width, _height;
+    public bool TrackDepth;
+    public string DepthStatus = "off";
+    public float? GameDepthClear => float.IsNaN(_gameClear) ? null : _gameClear;
 
     public bool Install()
     {
@@ -58,11 +61,11 @@ internal sealed unsafe class PresentHook : IDisposable
                 int hr = D3D.D3D11CreateDeviceAndSwapChain(0, D3D.DriverHardware, 0, 0, &fl, 1, D3D.SdkVersion, &desc, &sc, &dev, &level, &ctx);
                 if (hr < 0 || sc == 0) { Status = $"probe swap chain failed (0x{hr:X8})"; return false; }
                 nint presentAddr = Com.Slot(sc, 8), resizeAddr = Com.Slot(sc, 13);
-                nint setTargetsAddr = Com.Slot(ctx, 33), clearDepthAddr = Com.Slot(ctx, 53);
+                _clearDepthAddress = Com.Slot(ctx, 53);
+                GameLog.Step("hook Present");
                 _present = Hook.Create<PresentDelegate>(presentAddr, PresentDetour);
+                GameLog.Step("hook ResizeBuffers");
                 _resize = Hook.Create<ResizeBuffersDelegate>(resizeAddr, ResizeDetour);
-                _setTargets = Hook.Create<SetTargetsDelegate>(setTargetsAddr, SetTargetsDetour);
-                _clearDepth = Hook.Create<ClearDepthDelegate>(clearDepthAddr, ClearDepthDetour);
                 Status = "hooked; waiting for the first frame";
                 return true;
             }
@@ -75,8 +78,26 @@ internal sealed unsafe class PresentHook : IDisposable
         catch (Exception e)
         {
             Status = "hooking failed: " + e.Message;
-            Log.Error($"{GameLog.Tag} {Status}");
+            Safe.Report("install drawing hooks", e);
             return false;
+        }
+    }
+
+    /// <summary>Installs the depth-buffer hook (experimental) once the renderer runs. Called from the render thread.</summary>
+    private void InstallDepthHook()
+    {
+        if (_clearDepth != null || _clearDepthAddress == 0) return;
+        GameLog.Step("hook ClearDepthStencilView (scenery occlusion)");
+        try
+        {
+            _clearDepth = Hook.Create<ClearDepthDelegate>(_clearDepthAddress, ClearDepthDetour);
+            DepthStatus = "waiting for the game's depth buffer";
+        }
+        catch (Exception e)
+        {
+            DepthStatus = "depth hook failed: " + e.Message;
+            Safe.Report("depth hook", e);
+            _clearDepthAddress = 0;
         }
     }
 
@@ -84,8 +105,6 @@ internal sealed unsafe class PresentHook : IDisposable
     {
         try { Frame(swapChain); }
         catch (Exception e) { Status = "frame error: " + e.Message; Safe.Report("frame", e); }
-        _candidateDsv = _frameDsv;
-        _frameDsv = 0;
         return _present!.Original(swapChain, syncInterval, flags);
     }
 
@@ -110,12 +129,17 @@ internal sealed unsafe class PresentHook : IDisposable
                 _failed = true;
                 return;
             }
-            if (!Renderer.Init(dev)) { Status = Renderer.Status; Com.Release(dev); _failed = true; return; }
+            bool ok = Renderer.Init(dev);
             Com.Release(dev); // the renderer holds its own reference
+            if (!ok) { Status = Renderer.Status; _failed = true; return; }
             _device = dev;
             Status = "drawing with DirectX 11";
             Log.Info($"{GameLog.Tag} renderer ready (DirectX 11)");
+            return;
         }
+        if (_framesAfterInit++ == 1) GameLog.Step("second frame after renderer init");
+        // the depth hook goes in only when asked for, and after the renderer has run for a while
+        if (TrackDepth && _framesAfterInit > 120) InstallDepthHook();
         OnFrame?.Invoke(swapChain);
     }
 
@@ -124,47 +148,53 @@ internal sealed unsafe class PresentHook : IDisposable
         try
         {
             Renderer.OnResize();
-            lock (_dsvFullRes) { _dsvFullRes.Clear(); _clearValue.Clear(); }
-            _candidateDsv = _frameDsv = 0;
+            lock (_depthLock)
+            {
+                _dsvFullRes.Clear();
+                Com.SafeRelease(ref _gameDsv);
+                _gameClear = float.NaN;
+            }
             _width = width; _height = height;
         }
         catch (Exception e) { Safe.Report("resize", e); }
         return _resize!.Original(swapChain, count, width, height, format, flags);
     }
 
-    /// <summary>Remembers the last full-resolution, single-sample depth buffer the game bound this frame.</summary>
-    private void SetTargetsDetour(nint ctx, uint count, nint* rtvs, nint dsv)
-    {
-        _setTargets!.Original(ctx, count, rtvs, dsv);
-        if (!TrackDepth || dsv == 0 || _device == 0) return;
-        try
-        {
-            bool full;
-            lock (_dsvFullRes)
-            {
-                if (!_dsvFullRes.TryGetValue(dsv, out full))
-                {
-                    full = IsFullResolution(dsv);
-                    if (_dsvFullRes.Count > 256) _dsvFullRes.Clear();
-                    _dsvFullRes[dsv] = full;
-                }
-            }
-            if (full) _frameDsv = dsv;
-        }
-        catch (Exception e) { Safe.Report("depth tracking", e); }
-    }
-
+    /// <summary>
+    /// Keeps a reference to the last full-resolution, single-sample depth buffer the game clears, and the value it
+    /// clears it to (1 = normal depth, 0 = reversed).
+    /// </summary>
     private void ClearDepthDetour(nint ctx, nint dsv, uint flags, float depth, byte stencil)
     {
         _clearDepth!.Original(ctx, dsv, flags, depth, stencil);
-        if ((flags & D3D.ClearDepth) != 0 && TrackDepth)
-            try { lock (_dsvFullRes) _clearValue[dsv] = depth; } catch (Exception e) { Safe.Report("depth clear", e); }
+        if (!TrackDepth || dsv == 0 || (flags & D3D.ClearDepth) == 0) return;
+        try
+        {
+            GameLog.Step("first depth clear seen");
+            lock (_depthLock)
+            {
+                if (!_dsvFullRes.TryGetValue(dsv, out var full))
+                {
+                    full = IsFullResolution(dsv);
+                    if (_dsvFullRes.Count > 64) _dsvFullRes.Clear();
+                    _dsvFullRes[dsv] = full;
+                }
+                if (!full) return;
+                _gameClear = depth;
+                if (dsv == _gameDsv) return;
+                Com.AddRef(dsv);
+                Com.SafeRelease(ref _gameDsv);
+                _gameDsv = dsv;
+                DepthStatus = "using the game's depth buffer";
+            }
+        }
+        catch (Exception e) { Safe.Report("depth clear", e); }
     }
 
     private bool IsFullResolution(nint dsv)
     {
         nint res = 0;
-        ((delegate* unmanaged[Stdcall]<nint, nint*, void>)Com.Slot(dsv, 7))(dsv, &res);
+        ((delegate* unmanaged[Stdcall]<nint, nint*, void>)Com.Slot(dsv, 7))(dsv, &res); // ID3D11View::GetResource
         if (res == 0) return false;
         try
         {
@@ -173,33 +203,31 @@ internal sealed unsafe class PresentHook : IDisposable
             ((delegate* unmanaged[Stdcall]<nint, Texture2DDesc*, void>)Com.Slot(tex, 10))(tex, &d);
             Com.Release(tex);
             if (d.SampleCount != 1 || d.ArraySize != 1) return false;
-            if (_width == 0) return d.Width >= 1280 && d.Height >= 720; // size unknown until the first resize: accept big buffers
-            return d.Width == _width && d.Height == _height;
+            uint w = _width, h = _height;
+            if (w == 0) return d.Width >= 1280 && d.Height >= 720; // size unknown until the first frame: accept big buffers
+            return d.Width == w && d.Height == h;
         }
         finally { Com.Release(res); }
     }
 
-    /// <summary>The game's main depth buffer of the frame being presented (with a reference added), or 0.</summary>
+    /// <summary>The game's main depth buffer (with a reference added for the caller), or 0.</summary>
     public nint AcquireGameDepth(uint backBufferWidth, uint backBufferHeight)
     {
         _width = backBufferWidth; _height = backBufferHeight;
-        nint dsv = _frameDsv != 0 ? _frameDsv : _candidateDsv;
-        if (dsv == 0) { GameDepthClear = null; return 0; }
-        lock (_dsvFullRes)
+        lock (_depthLock)
         {
-            if (!_dsvFullRes.TryGetValue(dsv, out var full) || !full) return 0;
-            GameDepthClear = _clearValue.TryGetValue(dsv, out var c) ? c : null;
+            if (_gameDsv == 0) return 0;
+            Com.AddRef(_gameDsv);
+            return _gameDsv;
         }
-        Com.AddRef(dsv);
-        return dsv;
     }
 
     public void Dispose()
     {
         _present?.Dispose();
         _resize?.Dispose();
-        _setTargets?.Dispose();
         _clearDepth?.Dispose();
+        lock (_depthLock) Com.SafeRelease(ref _gameDsv);
         Renderer.Dispose();
     }
 }

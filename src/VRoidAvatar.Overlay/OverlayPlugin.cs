@@ -139,7 +139,7 @@ public sealed class OverlayPlugin : IPlugin
         }
         if (Input.IsPressed(_toggleKey)) { _settings.Enabled = !_settings.Enabled; _dirty = true; _lastChange = DateTime.Now; }
         if (_dirty && (DateTime.Now - _lastChange).TotalSeconds > 1.5) { _dirty = false; _settings.Save(_paths.SettingsPath); }
-        _hook.TrackDepth = _settings.Lighting.SceneryOcclusion;
+        _hook.TrackDepth = _settings.Lighting.HideBehindScenery;
 
         _mainHunter.Update();
         FinishLoad();
@@ -271,7 +271,7 @@ public sealed class OverlayPlugin : IPlugin
         _frame.Wet = _weather.Wet;
         _frame.Snow = _weather.Snow;
         _frame.Toon = l.Toon; _frame.Rim = l.RimLight; _frame.Brightness = l.Brightness; _frame.Ambient = l.Ambient;
-        _frame.UseGameDepth = l.SceneryOcclusion;
+        _frame.UseGameDepth = l.HideBehindScenery;
         _frame.ReversedDepth = l.DepthMode switch
         {
             "Normal" => false,
@@ -374,7 +374,7 @@ public sealed class OverlayPlugin : IPlugin
         if (ImGui.TreeNode("Lighting"))
         {
             var l = _settings.Lighting;
-            bool follow = l.FollowGameSun, occl = l.SceneryOcclusion;
+            bool follow = l.FollowGameSun, occl = l.HideBehindScenery;
             float yaw = l.SunYaw, pitch = l.SunPitch, bright = l.Brightness, amb = l.Ambient, toon = l.Toon, rim = l.RimLight;
             if (ImGui.Checkbox("Use the game's sun and sky light", ref follow)) { l.FollowGameSun = follow; changed = true; }
             ImGui.TextDisabled($"  {_lights.Status}");
@@ -387,7 +387,8 @@ public sealed class OverlayPlugin : IPlugin
             if (ImGui.SliderFloat("Ambient light", ref amb, 0f, 1.5f)) { l.Ambient = amb; changed = true; }
             if (ImGui.SliderFloat("Toon shading (MToon materials)", ref toon, 0f, 1f)) { l.Toon = toon; changed = true; }
             if (ImGui.SliderFloat("Rim light", ref rim, 0f, 1f)) { l.RimLight = rim; changed = true; }
-            if (ImGui.Checkbox("Hide the avatar behind scenery (game depth)", ref occl)) { l.SceneryOcclusion = occl; changed = true; }
+            if (ImGui.Checkbox("Hide the avatar behind scenery (experimental)", ref occl)) { l.HideBehindScenery = occl; changed = true; }
+            ImGui.TextDisabled($"  {_hook.DepthStatus}");
             ImGui.TreePop();
         }
         if (SharedUi.Materials(_settings, _settings.Avatar, _materials,

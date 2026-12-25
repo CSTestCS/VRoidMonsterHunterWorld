@@ -19,7 +19,7 @@ Rise. Both share these properties:
 | Materials | copies of the game's hunter `.mrl3` materials (armour / skin / hair shaders) | its own PBR / toon shader with per-surface presets |
 | Light and shadow | the game's, including shadows and post-processing | imitates the game's sun and sky light (read from the light units); no shadows cast |
 | Water / snow | the hunter's wet value copied onto the model; the game shaders' snow parameters | wet darkening and gloss; snow on upward-facing surfaces, following the hunter |
-| Occlusion | the game's | the game's depth buffer |
+| Occlusion | the game's | none by default; experimental option uses the game's depth buffer |
 | Limits | 255 bones per model (hair chains are thinned first) | DirectX 11 only; drawn over the HUD where they overlap |
 | Files written | `nativePC\vroid\<build>\avatar.*` (new files only) | none |
 
@@ -64,9 +64,9 @@ At runtime:
 
 ### Custom renderer
 
-* `PresentHook` gets the `Present` / `ResizeBuffers` addresses from a throw-away swap chain. It also watches
-  `OMSetRenderTargets` / `ClearDepthStencilView` to find the full-resolution depth buffer and its clear
-  value (reversed or normal Z).
+* `PresentHook` gets the `Present` / `ResizeBuffers` addresses from a throw-away swap chain. With the experimental
+  scenery option it also hooks `ClearDepthStencilView` to keep a reference to the full-resolution depth
+  buffer and its clear value (reversed or normal Z).
 * `AvatarRenderer` skins on the GPU (structured buffer of bone matrices), draws opaque parts before blended
   ones, and saves and restores the game's pipeline state.
 * `GameLights` reads `InfiniteLight` (`InfiniteData.mDir/mColor/mIntensity`) and `HemiSphereLight`.
