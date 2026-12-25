@@ -91,13 +91,24 @@ internal sealed unsafe class HunterParts
         _hidden.Clear();
     }
 
+    // per class (by vtable): is it a model, and how many bytes the object has (reads stay inside it)
+    private static readonly Dictionary<nint, (bool IsModel, long Size)> ClassInfo = new();
+
+    private static (bool IsModel, long Size) Info(Unit u)
+    {
+        nint vt = *(nint*)u.Instance;
+        if (ClassInfo.TryGetValue(vt, out var known)) return known;
+        var dti = u.GetDti();
+        var info = dti == null ? (false, 0L) : (dti.InheritsFrom("uModel"), (long)dti.Size);
+        ClassInfo[vt] = info;
+        return info;
+    }
+
     private void Scan(MtObject player)
     {
         GameLog.Step("scan hunter parts");
         var previous = Parts.Where(Alive).ToDictionary(x => x.Unit.Instance);
-        var found = new List<HunterPart>();
-        var parents = new HashSet<nint> { player.Instance };
-        var all = new List<Unit>();
+        var models = new List<(Unit Unit, long Size)>();
         for (int line = 0; line < UnitManager.LineCount; line++)
         {
             var ml = UnitManager.GetLine(line);
@@ -106,18 +117,23 @@ internal sealed unsafe class HunterParts
             foreach (var u in ml.Units)
             {
                 if (guard++ > 4096) break;
-                all.Add(u);
+                if (u.Instance == 0 || u.Instance == player.Instance || _exclude.Contains(u.Instance)) continue;
+                var (isModel, size) = Info(u);
+                if (isModel) models.Add((u, Math.Min(size, 0x600)));
             }
         }
+        if (_parentOffset < 0 && !LearnParentOffset(player, models)) { Parts.Clear(); return; }
 
+        var found = new List<HunterPart>();
+        var taken = new HashSet<nint>();
+        var parents = new HashSet<nint> { player.Instance };
         // two passes: direct children of the hunter, then children of those (weapon parts and such)
         for (int pass = 0; pass < 2; pass++)
         {
-            foreach (var u in all)
+            foreach (var (u, size) in models)
             {
-                if (u.Instance == player.Instance || _exclude.Contains(u.Instance) || found.Any(f => f.Unit.Instance == u.Instance)) continue;
-                if (!u.Is("uModel")) continue;
-                nint parent = ParentOf(u, parents);
+                if (taken.Contains(u.Instance) || _parentOffset + 8 > size) continue;
+                nint parent = *(nint*)(u.Instance + _parentOffset);
                 if (!parents.Contains(parent)) continue;
                 if (!previous.TryGetValue(u.Instance, out var part))
                 {
@@ -129,6 +145,7 @@ internal sealed unsafe class HunterParts
                     if (_hidden.TryGetValue(u.Instance, out var vt) && vt == part.VTable) part.HiddenByUs = true;
                 }
                 found.Add(part);
+                taken.Add(u.Instance);
             }
             foreach (var f in found) parents.Add(f.Unit.Instance);
         }
@@ -137,26 +154,41 @@ internal sealed unsafe class HunterParts
     }
 
     /// <summary>
-    /// The unit's parent. Until its field offset is known the "mpParent" getter is used, and every result that
-    /// is one of the hunter's units narrows down the offsets holding the same pointer.
+    /// Finds the field offset of uModel's parent pointer without calling engine code on arbitrary units:
+    /// offsets that hold the hunter's address in several models are candidates, and the "mpParent" getter is
+    /// called on one of those models only (one of the hunter's own parts) to pick the right one.
     /// </summary>
-    private static nint ParentOf(Unit u, HashSet<nint> parents)
+    private static bool LearnParentOffset(MtObject player, List<(Unit Unit, long Size)> models)
     {
-        if (_parentOffset >= 0) return *(nint*)(u.Instance + _parentOffset);
-        nint parent = Reflect.GetPointer(u, "mpParent");
-        if (parent == 0 || !parents.Contains(parent)) return parent;
-        var matches = new HashSet<long>();
-        for (long off = 0x10; off < 0x600; off += 8)
-            if (*(nint*)(u.Instance + off) == parent) matches.Add(off);
-        if (_parentCandidates == null) _parentCandidates = matches;
-        else _parentCandidates.IntersectWith(matches);
-        if (++_parentSamples >= 3 && _parentCandidates.Count == 1)
+        GameLog.Phase("learn parent pointer");
+        var counts = new Dictionary<long, int>();
+        (Unit Unit, long Size)? sample = null;
+        foreach (var (u, size) in models)
         {
-            _parentOffset = _parentCandidates.First();
-            Log.Info($"{GameLog.Tag} model parent pointer at 0x{_parentOffset:X}");
+            bool any = false;
+            for (long off = 0x10; off + 8 <= size; off += 8)
+                if (*(nint*)(u.Instance + off) == player.Instance) { counts[off] = counts.GetValueOrDefault(off) + 1; any = true; }
+            if (any) sample ??= (u, size);
         }
-        else if (_parentCandidates.Count == 0) { _parentCandidates = null; _parentSamples = 0; }
-        return parent;
+        var candidates = counts.Where(kv => kv.Value >= 2).Select(kv => kv.Key).ToHashSet();
+        if (candidates.Count == 0 || sample == null) return false;
+        if (candidates.Count > 1)
+        {
+            GameLog.Step("ask the engine for one part's parent");
+            var (su, ssize) = sample.Value;
+            nint parent = Reflect.GetPointer(su, "mpParent");
+            if (parent != player.Instance) return false;
+            candidates.RemoveWhere(off => off + 8 > ssize || *(nint*)(su.Instance + off) != parent);
+            if (_parentCandidates == null) _parentCandidates = candidates;
+            else _parentCandidates.IntersectWith(candidates);
+            if (_parentCandidates.Count == 0) { _parentCandidates = null; _parentSamples = 0; return false; }
+            if (++_parentSamples < 3 && _parentCandidates.Count > 1) return false;
+            candidates = _parentCandidates;
+        }
+        _parentOffset = candidates.Min();
+        Log.Info($"{GameLog.Tag} model parent pointer at 0x{_parentOffset:X} ({candidates.Count} candidate(s))");
+        GameLog.Step("parent pointer found");
+        return true;
     }
 
     private static string ModelPath(Unit u)

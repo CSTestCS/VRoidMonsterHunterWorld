@@ -11,7 +11,7 @@ internal static class GameLog
     private static readonly object _lock = new();
 
     /// <summary>Starts steps.log in the mod's folder (the previous run's log is kept as steps.prev.log).</summary>
-    private static FileStream? _phaseFile;
+    private static System.IO.MemoryMappedFiles.MemoryMappedViewAccessor? _phaseFile;
     private static string _phase = "";
     private static readonly byte[] _phaseBuffer = new byte[160];
 
@@ -49,7 +49,15 @@ internal static class GameLog
         {
             // last-phase.txt: one line, overwritten in place on every phase change (unbuffered, so it is in
             // the OS file cache even if the game crashes right after)
-            _phaseFile = new FileStream(Path.Combine(folder, "last-phase.txt"), FileMode.Create, FileAccess.Write, FileShare.ReadWrite, 1);
+            // a memory-mapped file: writing is a plain memory copy (no system call per phase), and Windows
+            // still saves the contents if the game crashes
+            using (var fs = new FileStream(Path.Combine(folder, "last-phase.txt"), FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite))
+            {
+                fs.SetLength(_phaseBuffer.Length);
+                var map = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(fs, null, _phaseBuffer.Length,
+                    System.IO.MemoryMappedFiles.MemoryMappedFileAccess.ReadWrite, System.IO.HandleInheritability.None, true);
+                _phaseFile = map.CreateViewAccessor(0, _phaseBuffer.Length);
+            }
         }
         catch (Exception e) { Startup(folder, "could not write last-phase.txt: " + e.Message); }
     }
@@ -68,8 +76,7 @@ internal static class GameLog
                 var text = $"{DateTime.Now:HH:mm:ss.fff} {phase}";
                 int n = System.Text.Encoding.UTF8.GetBytes(text.Length > 150 ? text[..150] : text, _phaseBuffer);
                 _phaseBuffer[^1] = (byte)'\n';
-                f.Position = 0;
-                f.Write(_phaseBuffer, 0, _phaseBuffer.Length);
+                f.WriteArray(0, _phaseBuffer, 0, _phaseBuffer.Length);
             }
             catch { }
         }
@@ -117,6 +124,8 @@ internal static unsafe class Reflect
     }
 
     /// <summary>The properties of an object's class (by name). Variables are described by offset.</summary>
+    private static readonly List<MtPropertyList> KeptLists = new();
+
     public static Dictionary<string, PropInfo> Describe(MtObject o)
     {
         var dti = o.GetDti();
@@ -143,7 +152,10 @@ internal static unsafe class Reflect
                     }
                     map.TryAdd(info.Name, info);
                 }
-                list.Destroy(true);
+                // SharpPluginLoader frees this list itself when the wrapper is finalized; freeing it here too
+                // was a double free. The lists are kept alive instead (one per class, small), so the game's
+                // allocator is never called from the .NET finalizer thread.
+                KeptLists.Add(list);
             }
             catch (Exception e)
             {

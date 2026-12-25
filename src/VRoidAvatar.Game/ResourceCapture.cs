@@ -90,33 +90,45 @@ internal sealed class ResourceCapture
             GameLog.Step($"first capture of a .{ext} file");
             var s = new MtStream(stream);
             if (!s.IsReadable) { Skip($"stream not readable (flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
-            long position = s.Position, total0 = s.Length;
-            long length = total0 - position;
-            if (length <= 0 || length > 256L << 20) { Skip($"unusable stream size (length {total0}, position {position}, flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
-            buffer = GC.AllocateArray<byte>((int)length, pinned: true);   // never moves while the game reads it
-            mem = MtMemoryStream.Create(buffer);
-            if (mem == null || mem.Instance == 0) { Skip("memory stream unavailable"); Enabled = false; return hook.Original(resource, stream); }
-            // from here on the game's stream is consumed: the game must get the memory stream, whatever happens
-            long total = 0;
+            long total = s.Length;
+            if (total <= 0 || total > 256L << 20) { Skip($"unusable stream size ({total}, flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
+            // The position the stream reports is not usable for the game's file streams (it is the same
+            // unrelated number for every file), so the file is simply read until it ends: a freshly opened
+            // stream is at its start, and if it was not, the game still gets exactly the bytes it would have read.
+            var read = GC.AllocateUninitializedArray<byte>((int)total);
+            long got = 0;
+            bool readFailed = false;
             try
             {
-                while (total < length)
+                while (got < total)
                 {
-                    long n = s.Read(buffer.AsSpan((int)total), length - total);
+                    long n = s.Read(read.AsSpan((int)got), total - got);
                     if (n <= 0) break;
-                    total += n;
+                    got += n;
                 }
             }
-            catch (Exception e) { Safe.Report($"reading {path}", e); }
-            if (total != length)
+            catch (Exception e) { Safe.Report($"reading {path}", e); readFailed = true; }
+            if (got == 0 && !readFailed)
             {
-                Log.Warn($"{GameLog.Tag} {path}: read {total} of {length} bytes; capture disabled");
-                Enabled = false;
+                Skip("the stream gave no bytes");
+                return hook.Original(resource, stream);   // nothing was consumed
             }
+            // from here on the game's stream is consumed: the game must get the copy, whatever happens
+            buffer = GC.AllocateArray<byte>((int)Math.Max(got, 1), pinned: true);   // never moves while the game reads it
+            read.AsSpan(0, (int)got).CopyTo(buffer);
+            mem = MtMemoryStream.Create(buffer);
+            if (mem == null || mem.Instance == 0)
+            {
+                Log.Error($"{GameLog.Tag} {path}: no memory stream after reading; the game may fail to load this file");
+                Enabled = false;
+                return hook.Original(resource, stream);
+            }
+            bool complete = got == total && !readFailed && LooksValid(ext, buffer);
+            if (!complete) Skip($"partial or unrecognised file (read {got} of {total} bytes)");
             GameLog.Step($"game loads a .{ext} file from the copy");
             byte result = hook.Original(resource, mem.Instance);
             GameLog.Step($"game loaded a .{ext} file from the copy");
-            if (result != 0 && total == length) { var copy = buffer; _ = Task.Run(() => Store(path, ext, copy)); }
+            if (result != 0 && complete) { var copy = buffer; _ = Task.Run(() => Store(path, ext, copy)); }
             mem.Dispose();   // the game has finished reading (LoadFrom is synchronous for models and materials)
             GC.KeepAlive(buffer);
             return result;
@@ -130,6 +142,18 @@ internal sealed class ResourceCapture
     }
 
     public string LastSkip = "";
+
+    private static bool LooksValid(string ext, byte[] data)
+    {
+        if (data.Length < 16) return false;
+        uint magic = BitConverter.ToUInt32(data, 0) & 0xFFFFFF;
+        return ext switch
+        {
+            "mod3" => magic == 0x444F4D,          // "MOD"
+            "mrl3" => magic == 0x4C524D,          // "MRL"
+            _ => true,
+        };
+    }
 
     private void Skip(string reason)
     {
