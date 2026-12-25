@@ -122,14 +122,14 @@ internal sealed unsafe class AvatarUnit
     {
         _visible = visible;
         if (!Alive) return;
-        Unit!.Draw = visible;
-        if (DriveAll) Unit.Move = false;
+        HunterParts.SetDraw(Unit!, visible);   // the game's Draw property (SharpPluginLoader's Draw bit is not it)
+        if (DriveAll) Unit!.Move = false;
     }
 
     /// <summary>Hides the unit for good (the game cleans its units up on area changes).</summary>
     public void Retire()
     {
-        if (Alive) { try { Unit!.Draw = false; } catch { } }
+        if (Alive) { try { HunterParts.SetDraw(Unit!, false); } catch { } }
         Unit = null;
     }
 
@@ -177,6 +177,8 @@ internal sealed unsafe class AvatarUnit
             _joints.Write(i, _localRot[i], _localPos[i], m);
         }
         if (DriveAll) CoordMatrix.Write(unit, modelWorld);
+        // the hunter's transparency (fully drawn normally; the game fades the hunter near the camera)
+        if (float.IsFinite(Transparency)) unit.Set((nint)0x314, Transparency);
         if (_wetRateOffset >= 0) unit.Set((nint)_wetRateOffset, Math.Clamp(wetness, 0f, 1f));
 
         for (int k = 0; k < _checkBones.Length; k++)
@@ -215,6 +217,9 @@ internal sealed unsafe class AvatarUnit
 
     private long _lastStep;
     public float LastStepSeconds { get; private set; }
+    /// <summary>Copied from the hunter each frame (uModel::mTransparency); NaN leaves the avatar's own value.</summary>
+    public float Transparency = float.NaN;
+    public float CurrentTransparency => Alive ? Unit!.Get<float>((nint)0x314) : float.NaN;
     private float _time;
     private Vector3 WindVector()
     {

@@ -156,6 +156,7 @@ public sealed class NativePlugin : IPlugin
         if (_hunter.Stable) { GameLog.Phase("update: avatar visibility"); _unit?.SetVisible(show); }
         _parts.Update(_hunter, _settings, show && _unit?.Alive == true);
         _weather.Update(_settings, _parts, deltaTime);
+        if (_unit != null) _unit.Transparency = _parts.HunterTransparency;
         // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
         // avatar in place when that event does not fire (cutscenes, menus)
         if (show && !_animatedThisFrame) _unit?.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
@@ -178,6 +179,8 @@ public sealed class NativePlugin : IPlugin
         if (!_hunter.Update()) return;
         _unit.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
         _animatedThisFrame = true;
+        // hide again right after the hunter's own update, in case the game showed its pieces during it
+        _parts.Apply(_settings, _unit.Alive);
         GameLog.Phase("idle");
     }
 
@@ -359,6 +362,8 @@ public sealed class NativePlugin : IPlugin
             ImGui.TextWrapped($"  Avatar textures: {_textureStatus}; hunter textures captured: {TextureKinds()} of 3");
             if (_unit != null)
                 ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps ({_unit.LastStepSeconds * 1000:0.#} ms), swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");
+            if (_unit != null)
+                ImGui.TextWrapped($"  Transparency: hunter {_parts.HunterTransparency:0.###}, avatar {_unit.CurrentTransparency:0.###}");
             if (_unit != null)
                 ImGui.TextWrapped($"  Joint check: {(_unit.DriveAll ? "the game overwrote the joints, the mod drives the model fully" : "the game keeps the joints the mod writes")} (last difference {_unit.LastDeviation:0.#})");
             if (_unit != null)
