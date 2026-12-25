@@ -43,6 +43,8 @@ internal sealed unsafe class HunterParts
     private static HashSet<long>? _parentCandidates;
     private static int _parentSamples;
 
+    private (nint Instance, nint VTable) _hunterHidden;
+
     public void Exclude(nint unit) { if (unit != 0) _exclude.Add(unit); }
 
     /// <summary>Rescans now and then; applies the hide flags every frame (the game may reset them).</summary>
@@ -53,6 +55,7 @@ internal sealed unsafe class HunterParts
             // new hunter object or new stage: the cached units may be gone; drop them without touching them
             _generation = hunter.Generation;
             Parts.Clear();
+            _hunterHidden = default;
             _frame = 0;
             Wetness = Snow = -1;
         }
@@ -67,6 +70,11 @@ internal sealed unsafe class HunterParts
             if (hide && part.Unit.Draw) { part.Unit.Draw = false; part.HiddenByUs = true; _hidden[part.Unit.Instance] = part.VTable; }
             else if (!hide && part.HiddenByUs) { part.Unit.Draw = true; part.HiddenByUs = false; _hidden.Remove(part.Unit.Instance); }
         }
+        // the hunter's own model, when the user asks for it (by address and vtable, so a stale one is never written)
+        bool hideHunter = avatarVisible && s.HideWholeHunter;
+        nint pvt = *(nint*)player.Instance;
+        if (hideHunter && player.Draw) { player.Draw = false; _hunterHidden = (player.Instance, pvt); }
+        else if (!hideHunter && _hunterHidden.Instance == player.Instance && _hunterHidden.VTable == pvt) { player.Draw = true; _hunterHidden = default; }
         if (_frame % 6 == 1) { GameLog.Phase("read hunter wetness"); ReadWeather(player); }
     }
 
@@ -80,8 +88,13 @@ internal sealed unsafe class HunterParts
     };
 
     /// <summary>Shows again every part this mod hid that still exists.</summary>
-    public void RestoreAll()
+    public void RestoreAll(MtObject? player = null)
     {
+        if (player is Unit u && _hunterHidden.Instance == u.Instance && *(nint*)u.Instance == _hunterHidden.VTable)
+        {
+            try { u.Draw = true; } catch { }
+        }
+        _hunterHidden = default;
         foreach (var part in Parts)
         {
             if (!part.HiddenByUs) continue;

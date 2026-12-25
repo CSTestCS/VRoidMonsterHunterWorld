@@ -80,7 +80,7 @@ public sealed class NativePlugin : IPlugin
         Directory.CreateDirectory(_paths.AvatarDir);
         _settings = AvatarSettings.Load(_paths.SettingsPath);
         _store = new TemplateStore(Path.Combine(_paths.CacheDir, "templates"));
-        _capture = new ResourceCapture(_store);
+        _capture = new ResourceCapture(_store) { Extensions = new[] { "mod3", "mrl3", "tex" } };
         if (!Enum.TryParse(_settings.ToggleKey, true, out _toggleKey)) _toggleKey = Key.F7;
         _avatarFiles = _paths.ScanAvatars();
         if (_settings.Avatar.Length == 0 && _avatarFiles.Length > 0) _settings.Avatar = _avatarFiles[0];
@@ -99,7 +99,7 @@ public sealed class NativePlugin : IPlugin
 
     private void Unload()
     {
-        _parts.RestoreAll();
+        _parts.RestoreAll(_hunter.Player);
         _unit?.Retire();
         _capture?.Dispose();
     }
@@ -135,6 +135,14 @@ public sealed class NativePlugin : IPlugin
         if (_hunter.Valid) { GameLog.Phase("update: check avatar"); _unit?.CheckOverride(); }
         GameLog.Phase("update: build");
         FinishBuild();
+        // the first build may have been made before any of the hunter's textures were seen (their header and
+        // format codes are copied); build once more when they have been
+        if (_built != null && _build == null && !_builtWithTextures && TextureKinds() >= 3 && !_rebuiltForTextures)
+        {
+            _rebuiltForTextures = true;
+            _wantBuild = true;
+            GameLog.Step("rebuild with the game's texture format");
+        }
         if (_wantBuild && _build == null && _hunter.Valid && HasTemplates()) StartBuild();
 
         bool show = _settings.Enabled && _hunter.Valid;
@@ -142,7 +150,7 @@ public sealed class NativePlugin : IPlugin
         {
             GameLog.Phase("update: spawn avatar");
             if (!_unit.Create(_hunter.Player)) { _spawnFailures++; _status = _unit.Status; }
-            else _parts.Exclude(_unit.Unit!.Instance);
+            else { _parts.Exclude(_unit.Unit!.Instance); CheckTextures(); }
         }
         if (_hunter.Valid) { GameLog.Phase("update: probe"); CoordMatrix.Probe(_hunter.Player!, _hunter.Position, _hunter.Rotation, _hunter.Scale); }
         if (_hunter.Valid) { GameLog.Phase("update: avatar visibility"); _unit?.SetVisible(show); }
@@ -178,9 +186,35 @@ public sealed class NativePlugin : IPlugin
     private bool HasTemplates() =>
         _store.WithExtension(".mod3").Any(kv => kv.Key.StartsWith("pl\\")) && _store.WithExtension(".mrl3").Any(kv => kv.Key.StartsWith("pl\\"));
 
+    private bool _builtWithTextures, _rebuiltForTextures, _buildHasTextures;
+    private string _textureStatus = "not checked";
+
+    private int TextureKinds() => _store.WithExtension(".tex").Count(kv => kv.Key.StartsWith("pl\\"));
+
+    /// <summary>Asks the game for each generated texture (they are loaded already, with the model's materials).</summary>
+    private void CheckTextures()
+    {
+        if (_built == null) return;
+        var dti = MtDti.Find("rTexture");
+        if (dti == null) { _textureStatus = "texture class not found"; return; }
+        var textures = _built.Files.Keys.Where(k => k.EndsWith(".tex")).Select(k => k[..^4]).ToList();
+        int ok = 0;
+        var failed = new List<string>();
+        foreach (var t in textures)
+        {
+            var r = ResourceManager.GetResource<Resource>(t, dti, LoadFlags.Blocking);
+            if (r != null && r.Instance != 0) ok++;
+            else failed.Add(Path.GetFileName(t));
+        }
+        _textureStatus = $"{ok} of {textures.Count} loaded by the game ({(_builtWithTextures ? "format copied from the hunter's textures" : "default texture format")})"
+            + (failed.Count > 0 ? "; failed: " + string.Join(", ", failed.Take(4)) : "");
+        GameLog.Step("avatar textures: " + _textureStatus);
+    }
+
     private void StartBuild()
     {
         _wantBuild = false;
+        _buildHasTextures = TextureKinds() >= 3;
         if (_settings.Avatar.Length == 0) { _status = "Pick an avatar"; return; }
         var settings = _settings.Clone();
         string avatar = settings.Avatar;
@@ -222,10 +256,12 @@ public sealed class NativePlugin : IPlugin
             return;
         }
         _built = b.Result;
+        _builtWithTextures = _buildHasTextures;
+        _textureStatus = "not checked";
         _log.Clear();
         _log.AddRange(_built.Log);
         _unit?.Retire();
-        _parts.RestoreAll();
+        _parts.RestoreAll(_hunter.Player);
         _unit = new AvatarUnit(_built.Rig!, _built.ModelPath);
         _spawnFailures = 0;
         _status = $"Built {_built.Title}: {_built.Vertices} vertices, {_built.Bones} bones";
@@ -313,6 +349,11 @@ public sealed class NativePlugin : IPlugin
             ImGui.Text($"  Hunter: {_hunter.Status}");
             ImGui.Text($"  Captured hunter files: {_store.Count}{(HasTemplates() ? "" : " (change area once, or return to the title screen and load the save again, so the hunter's files load)")}");
             ImGui.Text($"  Avatar model: {_unit?.Status ?? "not built"}{(_unit?.UnitClass is { Length: > 0 } c ? $" [{c}]" : "")}");
+            ImGui.TextWrapped($"  Avatar textures: {_textureStatus}; hunter textures captured: {TextureKinds()} of 3");
+            if (_unit != null)
+                ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps, swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");
+            if (_unit != null)
+                ImGui.TextWrapped($"  Joint check: {(_unit.DriveAll ? "the game overwrote the joints, the mod drives the model fully" : "the game keeps the joints the mod writes")} (last difference {_unit.LastDeviation:0.#})");
             if (_unit != null)
             {
                 ImGui.Text($"  Scale: {_unit.Rig.Scale:0.###}, hip ratio {_unit.Rig.HipRatio:0.###}");

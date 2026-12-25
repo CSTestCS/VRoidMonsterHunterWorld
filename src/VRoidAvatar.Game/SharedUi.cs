@@ -144,7 +144,9 @@ internal static class SharedUi
         Box("Hide face", s.HideFace, v => s.HideFace = v);
         Box("Hide hair", s.HideHair, v => s.HideHair = v);
         Box("Hide weapon", s.HideWeapon, v => s.HideWeapon = v);
+        Box("Hide the whole hunter (if armour stays visible)", s.HideWholeHunter, v => s.HideWholeHunter = v);
         ImGui.TextWrapped("Hiding only changes what your PC draws; other players see your normal hunter.");
+        if (parts.Parts.Count == 0) ImGui.TextDisabled("No hunter parts found yet.");
         if (parts.Parts.Count > 0 && ImGui.TreeNode($"Hunter parts ({parts.Parts.Count})"))
         {
             foreach (var p in parts.Parts)

@@ -36,8 +36,11 @@ internal sealed unsafe class AvatarUnit
     private readonly JointAccess _joints = new();
     private readonly Quaternion[] _rot, _localRot;
     private readonly Vector3[] _pos, _localPos;
-    private Vector3 _expectedHips;
+    private readonly int[] _checkBones;
+    private readonly Vector3[] _expected;
     private bool _checkPending;
+    /// <summary>Largest distance (game units) between what was written and what the joints held after the game's update.</summary>
+    public float LastDeviation { get; private set; }
     private int _mismatch, _matches;
     private bool _visible = true;
 
@@ -49,6 +52,19 @@ internal sealed unsafe class AvatarUnit
         int n = rig.Bones.Count;
         _rot = new Quaternion[n]; _localRot = new Quaternion[n];
         _pos = new Vector3[n]; _localPos = new Vector3[n];
+        // joints compared after the game's update: hips, both hands (far from their rest place in most poses)
+        // and a physics joint (moved only by the mod)
+        var check = new List<int>();
+        if (rig.HipsBone >= 0) check.Add(rig.HipsBone);
+        foreach (var name in new[] { "leftHand", "rightHand" })
+        {
+            int i = rig.Bones.FindIndex(b => b.Humanoid == name);
+            if (i >= 0) check.Add(i);
+        }
+        int spring = rig.Bones.FindIndex(b => b.Spring);
+        if (spring >= 0) check.Add(spring);
+        _checkBones = check.ToArray();
+        _expected = new Vector3[_checkBones.Length];
     }
 
     /// <summary>Loads the model and creates its unit on the hunter's update line. Main thread only.</summary>
@@ -158,13 +174,14 @@ internal sealed unsafe class AvatarUnit
         if (DriveAll) CoordMatrix.Write(unit, modelWorld);
         if (_wetRateOffset >= 0) unit.Set((nint)_wetRateOffset, Math.Clamp(wetness, 0f, 1f));
 
-        if (Rig.HipsBone >= 0)
+        for (int k = 0; k < _checkBones.Length; k++)
         {
-            var hips = AvatarRig.Compose(_rot[Rig.HipsBone], _pos[Rig.HipsBone]);
-            if (world) hips *= modelWorld;
-            _expectedHips = hips.Translation;
-            _checkPending = JointAccess.WorldOffset >= 0;
+            int b = _checkBones[k];
+            var m = AvatarRig.Compose(_rot[b], _pos[b]);
+            if (world) m *= modelWorld;
+            _expected[k] = m.Translation;
         }
+        _checkPending = _checkBones.Length > 0 && JointAccess.WorldOffset >= 0;
         Status = $"following the hunter ({(DriveAll ? "driven by the mod" : "updated by the game")})";
     }
 
@@ -174,15 +191,19 @@ internal sealed unsafe class AvatarUnit
     /// </summary>
     public void CheckOverride()
     {
-        if (!_checkPending || DriveAll || Rig.HipsBone < 0 || !Alive) return;
+        if (!_checkPending || DriveAll || !Alive) return;
         _checkPending = false;
-        var actual = _joints.World(Rig.HipsBone).Translation;
-        if (Vector3.Distance(actual, _expectedHips) > 2f) _mismatch++;
+        float worst = 0;
+        for (int k = 0; k < _checkBones.Length; k++)
+            worst = Math.Max(worst, Vector3.Distance(_joints.World(_checkBones[k]).Translation, _expected[k]));
+        LastDeviation = worst;
+        if (worst > 2f) _mismatch++;
         else { _matches++; _mismatch = 0; }
         if (_mismatch > 30)
         {
             DriveAll = true;
             Unit!.Move = false;
+            GameLog.Step("the game overwrites the avatar joints; driving it fully");
             Log.Warn($"{GameLog.Tag} the game resets the avatar's joints; the mod now drives the avatar model by itself");
         }
     }

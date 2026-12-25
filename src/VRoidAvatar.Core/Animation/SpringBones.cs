@@ -46,6 +46,10 @@ public sealed class SpringBones
     private Vector3 _lastOrigin;
 
     public int JointCount => _joints.Count;
+    /// <summary>Largest angle (degrees) a spring joint was swung away from its animated direction in the last step.</summary>
+    public float LastSwingDegrees { get; private set; }
+    /// <summary>Simulation steps run so far.</summary>
+    public long Steps { get; private set; }
     public int ColliderCount => _colliders.Count;
 
     public SpringBones(AvatarRig rig)
@@ -117,6 +121,8 @@ public sealed class SpringBones
         if (!s.Enabled || _joints.Count == 0) return;
         dt = Math.Clamp(dt, 1f / 240f, 1f / 15f);
         modelScale = modelScale > 1e-4f ? modelScale : 1f;
+        Steps++;
+        float maxSwing = 0;
         Vector3 ToWorld(Vector3 p) => Vector3.Transform(p * modelScale, modelRotation) + modelPosition;
         var invRot = Quaternion.Inverse(modelRotation);
 
@@ -188,9 +194,12 @@ public sealed class SpringBones
             // rotate the joint so its rest axis points at the new tail
             var target = SafeNormalize(next - headW, restDir);
             var swing = FromTo(restDir, target);
+            maxSwing = Math.Max(maxSwing, MathF.Acos(Math.Clamp(Vector3.Dot(Vector3.Normalize(restDir), target), -1f, 1f)));
             var worldRot = Quaternion.Concatenate(restRot, swing);
             rotation[j.Bone] = Quaternion.Normalize(Quaternion.Concatenate(worldRot, invRot));
         }
+
+        LastSwingDegrees = maxSwing * (180f / MathF.PI);
 
         // bones hanging below spring joints (tips, accessories) follow their parents again
         for (int i = 0; i < _rig.Bones.Count; i++)

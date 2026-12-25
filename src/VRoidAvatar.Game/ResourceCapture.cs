@@ -91,7 +91,7 @@ internal sealed class ResourceCapture
             var s = new MtStream(stream);
             if (!s.IsReadable) { Skip($"stream not readable (flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
             long total = s.Length;
-            if (total <= 0 || total > 256L << 20) { Skip($"unusable stream size ({total}, flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
+            if (total <= 0 || total > (ext == "tex" ? 48L << 20 : 256L << 20)) { Skip($"unusable stream size ({total}, flags 0x{s.Flags:X})"); return hook.Original(resource, stream); }
             // The position the stream reports is not usable for the game's file streams (it is the same
             // unrelated number for every file), so the file is simply read until it ends: a freshly opened
             // stream is at its start, and if it was not, the game still gets exactly the bytes it would have read.
@@ -129,8 +129,17 @@ internal sealed class ResourceCapture
             byte result = hook.Original(resource, mem.Instance);
             GameLog.Step($"game loaded a .{ext} file from the copy");
             if (result != 0 && complete) { var copy = buffer; _ = Task.Run(() => Store(path, ext, copy)); }
-            mem.Dispose();   // the game has finished reading (LoadFrom is synchronous for models and materials)
-            GC.KeepAlive(buffer);
+            if (ext == "tex")
+            {
+                // textures may keep reading their stream after LoadFrom returns (mip streaming): the copy is
+                // never freed. Only one texture of each kind is ever captured, then saved to disk.
+                lock (_kept) _kept.Add((mem, buffer));
+            }
+            else
+            {
+                mem.Dispose();   // the game has finished reading (LoadFrom is synchronous for models and materials)
+                GC.KeepAlive(buffer);
+            }
             return result;
         }
         catch (Exception e)
@@ -142,6 +151,7 @@ internal sealed class ResourceCapture
     }
 
     public string LastSkip = "";
+    private static readonly List<(MtMemoryStream, byte[])> _kept = new();
 
     private static bool LooksValid(string ext, byte[] data)
     {
@@ -166,7 +176,11 @@ internal sealed class ResourceCapture
         if (!path.StartsWith("pl\\") || !Extensions.Contains(ext)) return false;
         if (path.StartsWith("vroid\\")) return false;
         // textures are only needed to learn the texture header and format codes: one of each kind is enough
-        if (ext == "tex") return !_textureKinds.ContainsKey(TextureKind(path));
+        if (ext == "tex")
+        {
+            var kind = TextureKind(path);
+            return kind is "_BML" or "_NM" or "_RMT" && !_textureKinds.ContainsKey(kind);
+        }
         return true;
     }
 
