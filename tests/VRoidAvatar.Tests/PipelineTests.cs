@@ -465,3 +465,15 @@ public class WindingTests
         }
     }
 }
+
+public class ArmourTextureTests
+{
+    [Xunit.Fact]
+    public void ArmourOwnTexturesAreRecognised()
+    {
+        const string mrl = @"pl\f_equip\pl002_0000\body\mod\f_body002_0000.mrl3";
+        Xunit.Assert.True(VRoidAvatar.Conversion.MaterialBuilder.ArmourOwn(@"pl\f_equip\pl002_0000\body\tex\f_body002_0000_FM", mrl));
+        Xunit.Assert.False(VRoidAvatar.Conversion.MaterialBuilder.ArmourOwn(@"pl\common_tex\wet_NM", mrl));
+        Xunit.Assert.False(VRoidAvatar.Conversion.MaterialBuilder.ArmourOwn(@"pl\f_equip\pl003_0000\body\tex\f_body003_0000_FM", mrl));
+    }
+}

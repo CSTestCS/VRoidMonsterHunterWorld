@@ -129,6 +129,15 @@ public sealed class MaterialBuilder
     public static int ExtraTextures(Mrl3Material m) =>
         m.Textures.Count(b => !Replaced.Any(n => b.Is(n) || b.Is(n + "__disclosure")));
 
+    /// <summary>True for a texture stored with the armour piece the material came from (painted for its UVs).</summary>
+    public static bool ArmourOwn(string texPath, string mrl3Path)
+    {
+        string t = TemplateStore.Normalize(texPath), m = TemplateStore.Normalize(mrl3Path);
+        int cut = m.LastIndexOf("\\mod\\", StringComparison.Ordinal);
+        string folder = cut > 0 ? m[..(cut + 1)] : m[..(m.LastIndexOf('\\') + 1)];
+        return folder.Length > 0 && t.StartsWith(folder, StringComparison.OrdinalIgnoreCase);
+    }
+
     public MaterialTemplate Pick(TemplateKind kind, bool cutout = false)
     {
         var order = kind switch
@@ -200,7 +209,7 @@ public sealed class MaterialBuilder
 
             bool alpha = vm.AlphaMode != "OPAQUE";
             var tpl = Pick(SurfacePresets.KindFor(preset, alpha), alpha);
-            Notes.Add($"{vm.Name}: {preset}, {vm.AlphaMode.ToLowerInvariant()}, uses {tpl.Kind} material from {tpl.SourcePath}{(tpl.Material.Texture("tAlphaMap") != null ? " (with alpha map)" : "")}, {ExtraTextures(tpl.Material)} armour textures kept");
+            Notes.Add($"{vm.Name}: {preset}, {vm.AlphaMode.ToLowerInvariant()}, uses {tpl.Kind} material from {tpl.SourcePath}{(tpl.Material.Texture("tAlphaMap") != null ? " (with alpha map)" : "")}, {ExtraTextures(tpl.Material)} other textures");
             var mat = tpl.Material.Clone();
             mat.NameHash = JamCrc.Compute(name);
 
@@ -210,6 +219,20 @@ public sealed class MaterialBuilder
                 var src = tpl.File.TexturePath(b.TexIndex);
                 if (src == null) { b.TexIndex = 0; continue; }
                 var entry = tpl.File.Textures[(int)b.TexIndex - 1];
+                // The armour's own masks (fur, dye, detail ...) are painted for the armour's UV layout; read
+                // with the avatar's UVs they laid random patches of fur grain over its legs and back. They are
+                // pointed at a black (off) texture. Shared textures from elsewhere (wetness, snow, detail
+                // tiles) stay, so the game's weather effects keep working.
+                if (!Replaced.Any(n => b.Is(n) || b.Is(n + "__disclosure")) && ArmourOwn(src, tpl.SourcePath))
+                {
+                    string neutral = $"{texFolder}\\vroid_off";
+                    if (!o.Textures.ContainsKey(neutral + ".tex"))
+                        o.Textures[neutral + ".tex"] = TexFile.Write(RgbaImage.Solid(8, 8, 0, 0, 0, 0), PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc7, false));
+                    Notes.Add($"Armour texture switched off on the avatar: {src}");
+                    b.TexIndex = AddTexture(neutral, entry.TypeHash, entry.Unknown);
+                    continue;
+                }
+                if (!Replaced.Any(n => b.Is(n) || b.Is(n + "__disclosure"))) Notes.Add($"Shared texture kept: {src}");
                 b.TexIndex = AddTexture(src, entry.TypeHash, entry.Unknown);
             }
 
