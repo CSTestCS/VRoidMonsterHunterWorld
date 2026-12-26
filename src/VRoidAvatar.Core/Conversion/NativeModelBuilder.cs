@@ -85,6 +85,7 @@ public static class NativeModelBuilder
         var flags = template.MeshHeaders.FirstOrDefault()?.Flags ?? new Mod3MeshFlags();
         var (flip, windingNote) = GameWinding(template);
         res.Log.Add(windingNote);
+        res.Log.Add($"Hunter template mesh: level of detail 0x{flags.Lod:X}, visible condition {flags.VisibleCondition} (the avatar uses every level)");
         foreach (var sm in mesh.Submeshes)
         {
             int matIndex = sm.Material >= 0 && sm.Material < mats.MaterialNames.Count ? sm.Material : 0;
@@ -92,6 +93,9 @@ public static class NativeModelBuilder
             {
                 part.Material = matIndex;
                 part.Flags = flags.Clone();
+                // every level of detail: the hunter template's first mesh may belong to one level only, and the
+                // avatar then vanished when the camera came close (looking up) and the game switched level
+                part.Flags.Lod = 0xFFFF;
                 part.Boxes = BoundingBoxes(part, model.Bones);
                 model.Meshes.Add(part);
                 res.Vertices += part.Positions.Length;

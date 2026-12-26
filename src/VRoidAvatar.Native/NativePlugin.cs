@@ -366,7 +366,10 @@ public sealed class NativePlugin : IPlugin
             if (_unit != null)
                 ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps ({_unit.LastStepSeconds * 1000:0.#} ms), swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");
             if (_unit != null)
+            {
+                ImGui.TextWrapped($"  Wetness: hunter {_parts.Wetness:0.##} ({_parts.WeatherSource}); armour field {HunterParts.WetSearch}; avatar {_unit.WetStatus}");
                 ImGui.TextWrapped($"  Transparency: hunter {_parts.HunterTransparency:0.###}, avatar {_unit.CurrentTransparency:0.###}");
+            }
             if (_unit != null)
                 ImGui.TextWrapped($"  Joint check: {(_unit.DriveAll ? "the game overwrote the joints, the mod drives the model fully" : "the game keeps the joints the mod writes")} (last difference {_unit.LastDeviation:0.#})");
             if (_unit != null)

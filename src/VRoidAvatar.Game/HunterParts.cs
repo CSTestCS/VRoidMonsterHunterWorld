@@ -442,11 +442,79 @@ internal sealed unsafe class HunterParts
     /// The hunter's wetness: float fields named like "...Wet..." on the hunter and its parts (the face model
     /// has mWetRate). Snow likewise. The largest value in 0..1 wins. Only plain fields are read.
     /// </summary>
+    // The hunter's wetness per body region (head, body, waist, legs; 40 bytes apart), as the game keeps it on
+    // the player object. Offset from the "New Camera" plugin's wetness controls.
+    private const int PlayerWetness = 0x13BD0, PlayerWetnessStride = 40;
+
+    /// <summary>The hunter's four wetness values, or null if they do not look like wetness.</summary>
+    public static float[]? PlayerWet(MtObject player)
+    {
+        var w = new float[4];
+        for (int i = 0; i < 4; i++)
+        {
+            w[i] = *(float*)(player.Instance + PlayerWetness + i * PlayerWetnessStride);
+            if (!float.IsFinite(w[i]) || w[i] < -0.001f || w[i] > 1.001f) return null;
+        }
+        return w;
+    }
+
+    // ---- where armour pieces keep their wetness ----
+    // The game copies the hunter's wetness into each armour piece, and the piece's shader reads it from there.
+    // The avatar has no wetness property of its own, so while the hunter is wet the mod looks for the field in
+    // the armour pieces that holds the same value over several different values. If it lies in the part of the
+    // object every model has (uModel), the avatar gets the value written to the same field.
+    public static long ArmourWetOffset { get; private set; } = -1;
+    public static string WetSearch { get; private set; } = "waits until the hunter is wet";
+    private readonly Dictionary<long, (int Hits, float Last, int Distinct)> _wetCandidates = new();
+    private int _wetSamples;
+
+    private void SearchWetField(float[] w)
+    {
+        if (ArmourWetOffset >= 0) return;
+        float max = w.Max();
+        if (max < 0.05f || max > 0.995f) return;
+        var piece = Parts.FirstOrDefault(p => Alive(p) && p.Kind is "leg" or "arm" or "wst");
+        if (piece == null) { WetSearch = "no armour piece to compare with"; return; }
+        long size = Math.Min(Info(piece.Unit).Size, 0x2000);
+        _wetSamples++;
+        var seen = new HashSet<long>();
+        for (long off = 0x10; off + 4 <= size; off += 4)
+        {
+            float v = *(float*)(piece.Unit.Instance + off);
+            if (!float.IsFinite(v) || v < 0.04f || v > 1f) continue;
+            if (!w.Any(x => MathF.Abs(x - v) < 0.0005f)) continue;
+            seen.Add(off);
+            var c = _wetCandidates.TryGetValue(off, out var k) ? k : (Hits: 0, Last: -1f, Distinct: 0);
+            _wetCandidates[off] = (c.Hits + 1, v, c.Distinct + (MathF.Abs(c.Last - v) > 0.002f ? 1 : 0));
+        }
+        foreach (var off in _wetCandidates.Keys.Where(o => !seen.Contains(o)).ToList()) _wetCandidates.Remove(off);
+        var best = _wetCandidates.Where(kv => kv.Value.Distinct >= 4).OrderBy(kv => kv.Key).Select(kv => (long?)kv.Key).FirstOrDefault();
+        if (best is long found)
+        {
+            ArmourWetOffset = found;
+            WetSearch = $"found at 0x{found:X} in the armour pieces";
+            GameLog.Step($"armour wetness field found at 0x{found:X}");
+            Log.Info($"{GameLog.Tag} armour wetness field at 0x{found:X}");
+        }
+        else WetSearch = $"searching ({_wetCandidates.Count} candidates after {_wetSamples} samples; stay wet a little longer)";
+    }
+
+    /// <summary>
+    /// Reads the hunter's wetness and snow. Wetness comes from the player's own wetness values (the largest
+    /// of the four regions); the named-property probe below is only a fallback and reports what it finds.
+    /// </summary>
     private void ReadWeather(MtObject player)
     {
         float wet = -1, snow = -1;
         string source = "";
         WeatherProperties.Clear();
+        var pw = PlayerWet(player);
+        if (pw != null)
+        {
+            wet = pw.Max();
+            source = $"hunter (head {pw[0]:0.##}, body {pw[1]:0.##}, waist {pw[2]:0.##}, legs {pw[3]:0.##})";
+            SearchWetField(pw);
+        }
         void Probe(MtObject o, string label)
         {
             foreach (var (name, v) in Reflect.FloatFieldsNamed(o, "wet", "snow"))
@@ -454,7 +522,7 @@ internal sealed unsafe class HunterParts
                 WeatherProperties.Add($"{label}.{name} = {v:0.###}");
                 if (v < 0 || v > 1.001f) continue;
                 if (name.Contains("snow", StringComparison.OrdinalIgnoreCase)) { if (name.Contains("Rate", StringComparison.OrdinalIgnoreCase) || name.Contains("Blend")) snow = Math.Max(snow, v); }
-                else if (name.Contains("Rate", StringComparison.OrdinalIgnoreCase) || name.EndsWith("WetBlend")) { if (v > wet) { wet = v; source = $"{label}.{name}"; } }
+                else if (pw == null && (name.Contains("Rate", StringComparison.OrdinalIgnoreCase) || name.EndsWith("WetBlend"))) { if (v > wet) { wet = v; source = $"{label}.{name}"; } }
             }
         }
         Probe(player, Reflect.ClassName(player));

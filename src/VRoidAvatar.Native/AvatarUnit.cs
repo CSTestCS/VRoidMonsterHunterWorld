@@ -27,6 +27,10 @@ internal sealed unsafe class AvatarUnit
     public string Status = "not created";
     public bool DriveAll { get; private set; }
     public bool WetRateWritable => _wetRateOffset >= 0;
+    public string WetStatus { get; private set; } = "";
+    private static long _modelBaseSize = -1;
+    /// <summary>Size of the game's uModel class: fields below it mean the same in every model class.</summary>
+    private static long ModelBaseSize => _modelBaseSize >= 0 ? _modelBaseSize : (_modelBaseSize = MtDti.Find("uModel")?.Size ?? 0);
     private long _wetRateOffset = -1;
     private nint _vtable;
 
@@ -180,6 +184,11 @@ internal sealed unsafe class AvatarUnit
         // the hunter's transparency (fully drawn normally; the game fades the hunter near the camera)
         if (float.IsFinite(Transparency)) unit.Set((nint)0x314, Transparency);
         if (_wetRateOffset >= 0) unit.Set((nint)_wetRateOffset, Math.Clamp(wetness, 0f, 1f));
+        // the field armour pieces keep their wetness in, once found, if every model has it (uModel's part)
+        long wetField = HunterParts.ArmourWetOffset;
+        if (wetField >= 0x10 && wetField + 4 <= ModelBaseSize) { unit.Set((nint)wetField, Math.Clamp(wetness, 0f, 1f)); WetStatus = $"written to 0x{wetField:X}"; }
+        else if (wetField >= 0) WetStatus = $"the armour keeps it at 0x{wetField:X}, outside what the avatar's model object has (0x{ModelBaseSize:X})";
+        else WetStatus = "the armour's wetness field is not found yet";
 
         for (int k = 0; k < _checkBones.Length; k++)
         {
