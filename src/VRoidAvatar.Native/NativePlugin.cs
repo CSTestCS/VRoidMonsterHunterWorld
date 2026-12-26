@@ -37,10 +37,9 @@ public sealed class NativePlugin : IPlugin
     private Task<NativeBuildResult>? _build;
     private NativeBuildResult? _built;
     private AvatarUnit? _unit;
-    // the wet-looking copy of the avatar (same mesh, darker and glossier); shown instead while the hunter is wet
-    private AvatarUnit? _wetUnit;
-    private bool _wetShown;
-    private IEnumerable<AvatarUnit> Units => new[] { _unit, _wetUnit }.OfType<AvatarUnit>();
+    private IEnumerable<AvatarUnit> Units => new[] { _unit }.OfType<AvatarUnit>();
+    // gradual wet look: the avatar's material colour and roughness values, changed a little every frame
+    private readonly WetLook _wetLook = new();
     private string _status = "Pick an avatar";
     private readonly List<string> _log = new();
     private bool _wantBuild;
@@ -48,7 +47,7 @@ public sealed class NativePlugin : IPlugin
     private DateTime _lastChange;
     private Key _toggleKey = Key.F7;
     private bool _animatedThisFrame;
-    private int _spawnFailures, _wetFailures;
+    private int _spawnFailures;
     private int _generation = -1;
 
     public PluginData Initialize()
@@ -133,9 +132,10 @@ public sealed class NativePlugin : IPlugin
             // new hunter object or new stage: the avatar unit may have been deleted with the old stage
             _generation = _hunter.Generation;
             foreach (var u in Units) u.Forget();
+            _wetLook.Reset();
             _spawnFailures = 0;
         }
-        foreach (var u in Units) if (u.Unit != null && !u.Alive) u.Forget();
+        foreach (var u in Units) if (u.Unit != null && !u.Alive) { u.Forget(); _wetLook.Reset(); }
         if (_hunter.Valid) { GameLog.Phase("update: check avatar"); foreach (var u in Units) u.CheckOverride(); }
         GameLog.Phase("update: build");
         FinishBuild();
@@ -156,26 +156,16 @@ public sealed class NativePlugin : IPlugin
             if (!_unit.Create(_hunter.Player)) { _spawnFailures++; _status = _unit.Status; }
             else { _parts.Exclude(_unit.Unit!.Instance); CheckTextures(); }
         }
-        if (_wetUnit != null && _unit?.Unit != null && _wetUnit.Unit == null && show && _hunter.Player != null && _wetFailures < 3)
-        {
-            GameLog.Phase("update: spawn wet avatar");
-            GameLog.Step("spawn the wet look");
-            if (!_wetUnit.Create(_hunter.Player)) _wetFailures++;
-            else _parts.Exclude(_wetUnit.Unit!.Instance);
-        }
-        // wet look: on above 0.3, off below 0.15 (no flicker around one value)
-        if (!_settings.Weather.WetLook || _wetUnit?.Alive != true) _wetShown = false;
-        else if (_weather.Wet > 0.3f) _wetShown = true;
-        else if (_weather.Wet < 0.15f) _wetShown = false;
+        if (_unit?.Alive == true && _built != null) { GameLog.Phase("update: wet look"); _wetLook.Find(_unit, _built.WetParams); }
         if (_hunter.Valid) { GameLog.Phase("update: probe"); CoordMatrix.Probe(_hunter.Player!, _hunter.Position, _hunter.Rotation, _hunter.Scale); }
         if (_hunter.Stable)
         {
             GameLog.Phase("update: avatar visibility");
-            _unit?.SetVisible(show && !_wetShown);
-            _wetUnit?.SetVisible(show && _wetShown);
+            _unit?.SetVisible(show);
         }
         _parts.Update(_hunter, _settings, show && Units.Any(u => u.Alive));
         _weather.Update(_settings, _parts, deltaTime);
+        if (_unit?.Alive == true) _wetLook.Apply(_settings.Weather.WetLook ? _weather.Wet : 0f);
         foreach (var u in Units) u.Transparency = _settings.FadeNearCamera ? _parts.HunterTransparency : 1f;   // the game fades the hunter out when the camera is low or close
         // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
         // avatar in place when that event does not fire (cutscenes, menus)
@@ -290,10 +280,8 @@ public sealed class NativePlugin : IPlugin
         foreach (var u in Units) u.Retire();
         _parts.RestoreAll(_hunter.Player);
         _unit = new AvatarUnit(_built.Rig!, _built.ModelPath);
-        _wetUnit = _built.WetModelPath.Length > 0 ? new AvatarUnit(_built.Rig!, _built.WetModelPath) : null;
-        _wetShown = false;
+        _wetLook.Reset();
         _spawnFailures = 0;
-        _wetFailures = 0;
         _status = $"Built {_built.Title}: {_built.Vertices} vertices, {_built.Bones} bones";
     }
 
@@ -368,7 +356,7 @@ public sealed class NativePlugin : IPlugin
                 emissive: true)) changed = true;
         if (SharedUi.Physics(_settings, $"{_unit?.Springs.JointCount ?? 0} physics joints, {_unit?.Springs.ColliderCount ?? 0} colliders")) changed = true;
         if (SharedUi.Weather(_settings, _parts, _weather.Wet, _weather.Snow)) changed = true;
-        ImGui.TextDisabled("(the avatar switches to its wet look above 0.3 wetness and back below 0.15)");
+        ImGui.TextDisabled("(wet look: colours darken and surfaces get glossier gradually with the wetness)");
         if (SharedUi.Parts(_settings, _parts)) changed = true;
 
         if (ImGui.TreeNode("Troubleshooting"))
@@ -389,7 +377,7 @@ public sealed class NativePlugin : IPlugin
                 ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps ({_unit.LastStepSeconds * 1000:0.#} ms), swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");
             if (_unit != null)
             {
-                ImGui.TextWrapped($"  Wetness: hunter {_parts.Wetness:0.##} ({_parts.WeatherSource}); avatar {_weather.Wet:0.##}; wet look {(_wetUnit == null ? "not built" : _wetShown ? "shown" : _wetUnit.Alive ? "ready" : _wetUnit.Status)}");
+                ImGui.TextWrapped($"  Wetness: hunter {_parts.Wetness:0.##} ({_parts.WeatherSource}); avatar {_weather.Wet:0.##}; wet look: {_wetLook.Status}");
                 ImGui.TextWrapped($"  Culling: {_unit.CullStatus}");
                 ImGui.TextWrapped($"  Transparency: hunter {_parts.HunterTransparency:0.###}, avatar {_unit.CurrentTransparency:0.###}");
             }

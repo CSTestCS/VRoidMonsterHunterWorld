@@ -114,7 +114,7 @@ internal static class SharedUi
         if (ImGui.Checkbox("Get wet when the hunter does", ref fw)) { w.FollowHunterWetness = fw; changed = true; }
         if (ImGui.Checkbox("Collect snow when the hunter does", ref fs)) { w.FollowHunterSnow = fs; changed = true; }
         bool wl = w.WetLook;
-        if (ImGui.Checkbox("Wet look (darker, glossier while wet)", ref wl)) { w.WetLook = wl; changed = true; }
+        if (ImGui.Checkbox("Wet look (gradually darker and glossier while wet)", ref wl)) { w.WetLook = wl; changed = true; }
         if (ImGui.SliderFloat("Extra wetness", ref ew, 0f, 1f)) { w.ExtraWetness = ew; changed = true; }
         if (ImGui.SliderFloat("Extra snow", ref es, 0f, 1f)) { w.ExtraSnow = es; changed = true; }
         if (ImGui.SliderFloat("Drying speed", ref dry, 0.005f, 0.5f)) { w.DryingSpeed = dry; changed = true; }

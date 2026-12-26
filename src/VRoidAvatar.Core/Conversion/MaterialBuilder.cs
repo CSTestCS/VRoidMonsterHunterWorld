@@ -166,30 +166,15 @@ public sealed class MaterialBuilder
         public readonly Dictionary<string, byte[]> Textures = new(); // game path with .tex
         public readonly List<string> MaterialNames = new();
         public readonly List<bool> Hidden = new();
+        public readonly List<WetParam> WetParams = new();
     }
 
     /// <summary>
     /// Creates one game material per VRM material, named <c>vroid_&lt;index&gt;</c> (the mod3 refers to materials by
     /// the JAMCRC of their name). Textures go to <paramref name="texFolder"/> (game path, e.g. "vroid\avatar\tex").
     /// </summary>
-    /// <summary>How the wet copy of the avatar looks: colours darkened, surfaces glossier (as wet cloth and skin).</summary>
-    public const float WetDarken = 0.62f, WetSkinDarken = 0.85f, WetRoughness = 0.3f;
-
-    /// <param name="wetFolder">
-    /// When set, builds the wet copy: darker colour and glossier surface maps go to this folder, and every other
-    /// texture (normals, glow, alpha) is shared with the dry copy built before into <paramref name="texFolder"/>.
-    /// </param>
-    public Output Build(VrmModel vrm, AvatarSettings settings, string avatarKey, string texFolder, Action<string>? progress = null, string? wetFolder = null)
+    public Output Build(VrmModel vrm, AvatarSettings settings, string avatarKey, string texFolder, Action<string>? progress = null)
     {
-        bool wet = wetFolder != null;
-        int notesBefore = Notes.Count;
-        try { return BuildSet(vrm, settings, avatarKey, texFolder, progress, wetFolder); }
-        finally { if (wet && Notes.Count > notesBefore) Notes.RemoveRange(notesBefore, Notes.Count - notesBefore); }
-    }
-
-    private Output BuildSet(VrmModel vrm, AvatarSettings settings, string avatarKey, string texFolder, Action<string>? progress, string? wetFolder)
-    {
-        bool wet = wetFolder != null;
         var o = new Output();
         var file = new Mrl3File();
         var texIndex = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
@@ -228,6 +213,7 @@ public sealed class MaterialBuilder
             Notes.Add($"{vm.Name}: {preset}, {vm.AlphaMode.ToLowerInvariant()}, uses {tpl.Kind} material from {tpl.SourcePath}{(tpl.Material.Texture("tAlphaMap") != null ? " (with alpha map)" : "")}, {ExtraTextures(tpl.Material)} other textures");
             var mat = tpl.Material.Clone();
             mat.NameHash = JamCrc.Compute(name);
+            if (WetParam.Mark(mat, mi, preset is SurfacePreset.Skin or SurfacePreset.Face) is { } wp) o.WetParams.Add(wp);
 
             // carry over the template's texture references, then repoint the avatar-specific ones
             foreach (var b in mat.Bindings.Where(b => b.Kind == Mrl3ResourceKind.Texture))
@@ -242,7 +228,7 @@ public sealed class MaterialBuilder
                 if (!Replaced.Any(n => b.Is(n) || b.Is(n + "__disclosure")) && ArmourOwn(src, tpl.SourcePath))
                 {
                     string neutral = $"{texFolder}\\vroid_off";
-                    if (!wet && !o.Textures.ContainsKey(neutral + ".tex"))
+                    if (!o.Textures.ContainsKey(neutral + ".tex"))
                         o.Textures[neutral + ".tex"] = TexFile.Write(RgbaImage.Solid(8, 8, 0, 0, 0, 0), PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc7, false));
                     Notes.Add($"Armour texture switched off on the avatar: {src}");
                     b.TexIndex = AddTexture(neutral, entry.TypeHash, entry.Unknown);
@@ -258,54 +244,33 @@ public sealed class MaterialBuilder
             var (typeHash, unk) = file.Textures.Count > 0 ? (file.Textures[0].TypeHash, file.Textures[0].Unknown) : (Mrl3File.DefaultTextureType, new byte[12]);
 
             var albedo = MakeAlbedo(vm, Image(vm.BaseColorTexture), settings.MaxTextureSize, tpl.Kind, sv);
-            string wetBase = wet ? $"{wetFolder}\\{name}" : baseName;
-            if (wet) Darken(albedo, preset is SurfacePreset.Skin or SurfacePreset.Face ? WetSkinDarken : WetDarken);
-            Repoint(mat, AlbedoNames, AddTexture(wetBase + "_BML", typeHash, unk));
-            o.Textures[wetBase + "_BML.tex"] = TexFile.Write(albedo, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, true), false, _formats.Layout, _formats.Header(PixelFormat.Bc7, true));
+            Repoint(mat, AlbedoNames, AddTexture(baseName + "_BML", typeHash, unk));
+            o.Textures[baseName + "_BML.tex"] = TexFile.Write(albedo, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, true), false, _formats.Layout, _formats.Header(PixelFormat.Bc7, true));
 
+            var normal = MakeNormal(Image(vm.NormalTexture), settings.MaxTextureSize);
             Repoint(mat, NormalNames, AddTexture(baseName + "_NM", typeHash, unk));
-            if (!wet)
-            {
-                var normal = MakeNormal(Image(vm.NormalTexture), settings.MaxTextureSize);
-                o.Textures[baseName + "_NM.tex"] = TexFile.Write(normal, PixelFormat.Bc5, _formats.Code(PixelFormat.Bc5, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc5, false));
-            }
+            o.Textures[baseName + "_NM.tex"] = TexFile.Write(normal, PixelFormat.Bc5, _formats.Code(PixelFormat.Bc5, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc5, false));
 
-            var rmt = MakeRmt(vm, wet ? sv with { Roughness = sv.Roughness * WetRoughness } : sv);
-            Repoint(mat, RmtNames, AddTexture(wetBase + "_RMT", typeHash, unk));
-            o.Textures[wetBase + "_RMT.tex"] = TexFile.Write(rmt, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc7, false));
+            var rmt = MakeRmt(vm, sv);
+            Repoint(mat, RmtNames, AddTexture(baseName + "_RMT", typeHash, unk));
+            o.Textures[baseName + "_RMT.tex"] = TexFile.Write(rmt, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc7, false));
 
             if (mat.Bindings.Any(b => b.Kind == Mrl3ResourceKind.Texture && EmissiveNames.Any(n => b.Is(n) || b.Is(n + "__disclosure"))))
             {
+                var em = MakeEmissive(vm, preset == SurfacePreset.Unlit ? albedo : Image(vm.EmissiveTexture), preset == SurfacePreset.Unlit, ms.Emissive, settings.MaxTextureSize);
                 Repoint(mat, EmissiveNames, AddTexture(baseName + "_EM", typeHash, unk));
-                if (!wet)
-                {
-                    var em = MakeEmissive(vm, preset == SurfacePreset.Unlit ? albedo : Image(vm.EmissiveTexture), preset == SurfacePreset.Unlit, ms.Emissive, settings.MaxTextureSize);
-                    o.Textures[baseName + "_EM.tex"] = TexFile.Write(em, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, true), false, _formats.Layout, _formats.Header(PixelFormat.Bc7, true));
-                }
+                o.Textures[baseName + "_EM.tex"] = TexFile.Write(em, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, true), false, _formats.Layout, _formats.Header(PixelFormat.Bc7, true));
             }
             if (alpha && mat.Bindings.Any(b => b.Kind == Mrl3ResourceKind.Texture && AlphaNames.Any(n => b.Is(n) || b.Is(n + "__disclosure"))))
             {
+                var a = AlphaOnly(albedo, vm);
                 Repoint(mat, AlphaNames, AddTexture(baseName + "_A", typeHash, unk));
-                if (!wet)
-                {
-                    var a = AlphaOnly(albedo, vm);
-                    o.Textures[baseName + "_A.tex"] = TexFile.Write(a, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc7, false));
-                }
+                o.Textures[baseName + "_A.tex"] = TexFile.Write(a, PixelFormat.Bc7, _formats.Code(PixelFormat.Bc7, false), true, _formats.Layout, _formats.Header(PixelFormat.Bc7, false));
             }
             file.Materials.Add(mat);
         }
         o.Mrl3 = file.Write();
         return o;
-    }
-
-    /// <summary>Darkens the colour channels (wet look); alpha is kept.</summary>
-    public static void Darken(RgbaImage img, float factor)
-    {
-        var p = img.Pixels;
-        for (int i = 0; i < p.Length; i += 4)
-        {
-            p[i] = (byte)(p[i] * factor); p[i + 1] = (byte)(p[i + 1] * factor); p[i + 2] = (byte)(p[i + 2] * factor);
-        }
     }
 
     private static void Repoint(Mrl3Material m, string[] names, uint texIndex)

@@ -25,8 +25,8 @@ public sealed class NativeBuildResult
     public readonly Dictionary<string, byte[]> Files = new();
     /// <summary>Game-relative path of the avatar model, without extension.</summary>
     public string ModelPath = "";
-    /// <summary>The wet-looking copy (same mesh, darker and glossier materials); empty if not built.</summary>
-    public string WetModelPath = "";
+    /// <summary>Where each material's colour and roughness values are, for the gradual wet look.</summary>
+    public readonly List<WetParam> WetParams = new();
     public readonly List<string> Log = new();
     public string Title = "";
     public int Vertices, Triangles, Bones, PhysicsJoints;
@@ -78,8 +78,8 @@ public static class NativeModelBuilder
         var materials = new MaterialBuilder(req.Store, formats, null);
         var mats = materials.Build(vrm, s, req.AvatarKey, folder + "\\tex", req.Progress);
         res.Log.AddRange(materials.Notes.Distinct());
-        Step("Building the wet look");
-        var wetMats = materials.Build(vrm, s, req.AvatarKey, folder + "\\tex", req.Progress, folder + "\\tex\\wet");
+        res.WetParams.AddRange(mats.WetParams);
+        res.Log.Add($"Wet look: {mats.WetParams.Count} of {mats.MaterialNames.Count} materials have their colour and roughness values located");
 
         Step("Converting meshes");
         var mesh = AvatarMesh.Build(rig, m => m < mats.Hidden.Count && mats.Hidden[m]);
@@ -134,11 +134,7 @@ public static class NativeModelBuilder
         res.Files[res.ModelPath + ".mod3"] = model.Write();
         res.Files[res.ModelPath + ".mrl3"] = mats.Mrl3;
         foreach (var (p, d) in mats.Textures) res.Files[p] = d;
-        // the wet copy: the same mesh with its own materials (the game pairs .mod3 and .mrl3 by name)
-        res.WetModelPath = $"{folder}\\avatar_wet";
-        res.Files[res.WetModelPath + ".mod3"] = res.Files[res.ModelPath + ".mod3"];
-        res.Files[res.WetModelPath + ".mrl3"] = wetMats.Mrl3;
-        foreach (var (p, d) in wetMats.Textures) res.Files[p] = d;
+
         Step("Done");
         return res;
     }

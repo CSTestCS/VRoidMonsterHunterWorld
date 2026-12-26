@@ -477,3 +477,20 @@ public class ArmourTextureTests
         Xunit.Assert.False(VRoidAvatar.Conversion.MaterialBuilder.ArmourOwn(@"pl\f_equip\pl003_0000\body\tex\f_body003_0000_FM", mrl));
     }
 }
+
+public class WetParamTests
+{
+    [Xunit.Fact]
+    public void FindsTheArmourBufferAfterTheGlobalOne()
+    {
+        var p = new byte[32 + 336];
+        void F(int at, float v) => System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(p.AsSpan(at), v);
+        void U(int at, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(p.AsSpan(at), v);
+        // CBMhMaterialGlobal: wet blend, wet roughness, custom lighting, mask, hidden surface intensity
+        F(0, 0.5f); F(4, 0.2f); U(8, 0); U(12, 0xFFFFFFFF); F(16, 1f);
+        int b = 32;
+        for (int i = 0; i < 4; i++) F(b + i * 4, 1f);
+        F(b + 32, 0.8f); F(b + 36, 0.5f); F(b + 160, 1f);
+        Xunit.Assert.Equal(32, VRoidAvatar.Conversion.WetParam.FindBlock(p, false));
+    }
+}
