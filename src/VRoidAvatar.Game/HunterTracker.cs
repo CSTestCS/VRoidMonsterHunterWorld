@@ -29,6 +29,13 @@ internal sealed class HunterTracker
     private nint _player;
     private uint _stage = uint.MaxValue;
     private long _changedAt, _animSince, _lastAnim;
+    private uint _pendingStage = uint.MaxValue;
+    private long _pendingSince;
+    /// <summary>The last time the hunter object or the stage changed, and how (for the visibility report).</summary>
+    public string LastChange { get; private set; } = "none";
+    public bool LastChangeWasHunter { get; private set; }
+    /// <summary>True while the game sends the hunter's animation updates (the avatar is driven from them).</summary>
+    public bool AnimationFlowing => System.Diagnostics.Stopwatch.GetTimestamp() - _lastAnim < Ticks / 4;
     private static readonly long Ticks = System.Diagnostics.Stopwatch.Frequency;
     public const double SettleSeconds = 3.0;
     /// <summary>Increases whenever the hunter object or the stage changes: cached game pointers are stale then.</summary>
@@ -74,8 +81,19 @@ internal sealed class HunterTracker
         uint stage = player != null && player.Instance != 0 ? ReadStage() : uint.MaxValue - 1;
         long now = System.Diagnostics.Stopwatch.GetTimestamp();
         nint instance = player?.Instance ?? 0;
+        // a different stage value must hold for half a second before it counts: a single odd read must not
+        // make the mod drop and re-create the avatar (that showed as a flicker)
+        if (stage != _stage && instance == _player && _stage != uint.MaxValue)
+        {
+            if (stage != _pendingStage) { _pendingStage = stage; _pendingSince = now; }
+            if (now - _pendingSince < Ticks / 2) stage = _stage;
+        }
+        else _pendingStage = uint.MaxValue;
         if (instance != _player || stage != _stage)
         {
+            LastChangeWasHunter = instance != _player;
+            LastChange = $"{DateTime.Now:HH:mm:ss.fff} " + (instance != _player ? $"hunter object 0x{_player:X} -> 0x{instance:X}" : $"stage {_stage} -> {stage}");
+            Log.Info($"{GameLog.Tag} scene change: {LastChange}");
             _player = instance;
             _stage = stage;
             _changedAt = now;
