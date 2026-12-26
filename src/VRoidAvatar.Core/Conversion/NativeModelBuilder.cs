@@ -17,6 +17,8 @@ public sealed class NativeBuildRequest
     /// <summary>Game-relative folder the generated files go to (a new folder; no game file is replaced).</summary>
     public string OutputFolder = "vroid";
     public Action<string>? Progress;
+    /// <summary>The model files the hunter is wearing right now (game paths, any extension); empty if not known yet.</summary>
+    public List<string> HunterModels = new();
 }
 
 public sealed class NativeBuildResult
@@ -57,7 +59,7 @@ public static class NativeModelBuilder
         res.Log.AddRange(vrm.Notes);
 
         Step("Reading the hunter skeleton");
-        var (hunter, template) = HunterRest(req.Store);
+        var (hunter, template) = HunterRest(req.Store, req.HunterModels, res.Log);
         Step("Fitting the avatar's own skeleton to the hunter's height");
         var rig = new AvatarRig(vrm, HunterPose.FromSkeleton(hunter), new RigOptions
         {
@@ -140,20 +142,29 @@ public static class NativeModelBuilder
     }
 
     /// <summary>The hunter's rest skeleton from the captured player models (body first) and a template model.</summary>
-    public static (HunterSkeleton Skeleton, Mod3File Template) HunterRest(TemplateStore store)
+    /// <summary>
+    /// The hunter's rest skeleton and a template model. Only the models the hunter is wearing are used when
+    /// known: the capture also holds other hunters' armour (other players, NPCs, male and female models) seen
+    /// since the mod was installed, and merging those gave the avatar a wrong skeleton (stretched across the world).
+    /// </summary>
+    public static (HunterSkeleton Skeleton, Mod3File Template) HunterRest(TemplateStore store, IReadOnlyCollection<string>? wearing = null, List<string>? log = null)
     {
+        var wanted = new HashSet<string>((wearing ?? Array.Empty<string>()).Select(p => TemplateStore.StripExtension(TemplateStore.Normalize(p))));
         var models = new List<(string Path, Mod3File Model)>();
         foreach (var (path, data) in store.WithExtension(".mod3"))
         {
             if (!path.StartsWith("pl\\")) continue;
+            if (wanted.Count > 0 && !wanted.Contains(TemplateStore.StripExtension(path))) continue;
             try { models.Add((path, Mod3File.Read(data))); } catch (Exception) { }
         }
-        // body models first: they hold the spine and arms
-        models.Sort((a, b) => Rank(a.Path).CompareTo(Rank(b.Path)));
+        if (models.Count == 0 && wanted.Count > 0) { log?.Add("None of the hunter's current models were captured; using every captured hunter model"); return HunterRest(store, null, log); }
+        // body models first: they hold the spine and arms; then a fixed order, so every build picks the same
+        models.Sort((a, b) => Rank(a.Path) != Rank(b.Path) ? Rank(a.Path).CompareTo(Rank(b.Path)) : string.CompareOrdinal(a.Path, b.Path));
         static int Rank(string p) => p.Contains("_body") ? 0 : p.Contains("_leg") ? 1 : p.Contains("_arm") ? 2 : 3;
         var usable = models.Where(m => m.Model.Bones.Count > 0).ToList();
         if (usable.Count == 0)
             throw new InvalidDataException("No hunter model has been captured yet. Load into a hub or area with your hunter once (with the mod installed), then build again.");
+        log?.Add($"Hunter skeleton from {(wanted.Count > 0 ? "the hunter's own models" : "all captured hunter models")}: " + string.Join(", ", usable.Select(m => m.Path)));
         var skeleton = HunterSkeleton.Merge(usable.Select(m => m.Model));
         return (skeleton, usable[0].Model);
     }

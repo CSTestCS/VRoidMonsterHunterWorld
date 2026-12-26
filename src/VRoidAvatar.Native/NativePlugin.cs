@@ -47,7 +47,11 @@ public sealed class NativePlugin : IPlugin
     private DateTime _lastChange;
     private Key _toggleKey = Key.F7;
     private bool _animatedThisFrame;
-    private int _spawnFailures;
+    private int _spawnFailures, _buildWait;
+
+    /// <summary>The model files of the armour the hunter is wearing (found by the parts scan).</summary>
+    private List<string> WornModels() =>
+        _parts.Parts.Where(p => p.Kind is "body" or "arm" or "wst" or "leg" or "helm" && p.Path.StartsWith("pl\\")).Select(p => p.Path).Distinct().ToList();
     private int _generation = -1;
 
     public PluginData Initialize()
@@ -147,7 +151,8 @@ public sealed class NativePlugin : IPlugin
             _wantBuild = true;
             GameLog.Step("rebuild with the game's texture format");
         }
-        if (_wantBuild && _build == null && _hunter.Valid && HasTemplates()) StartBuild();
+        // wait (up to 20 s) until the hunter's own pieces are known, so the skeleton comes from what it wears
+        if (_wantBuild && _build == null && _hunter.Valid && HasTemplates() && (WornModels().Count > 0 || ++_buildWait > 20 * 60)) StartBuild();
 
         bool show = _settings.Enabled && _hunter.Valid;
         if (_unit != null && _unit.Unit == null && show && _hunter.Player != null && _spawnFailures < 3)
@@ -235,6 +240,8 @@ public sealed class NativePlugin : IPlugin
         _buildHasTextures = TextureKinds() >= 3;
         if (_settings.Avatar.Length == 0) { _status = "Pick an avatar"; return; }
         var settings = _settings.Clone();
+        var worn = WornModels();
+        _buildWait = 0;
         string avatar = settings.Avatar;
         string stamp = DateTime.Now.ToString("HHmmss");
         _status = $"Building {avatar}...";
@@ -250,6 +257,7 @@ public sealed class NativePlugin : IPlugin
                 // a new folder per build: the game caches loaded files by path
                 OutputFolder = $"{OutputRoot}\\{stamp}",
                 Progress = m => _status = m,
+                HunterModels = worn,
             };
             var result = NativeModelBuilder.Build(req);
             foreach (var (path, data) in result.Files)
