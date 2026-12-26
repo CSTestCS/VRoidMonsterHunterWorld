@@ -266,6 +266,73 @@ internal static unsafe class Reflect
         }
     }
 
+    private static bool InGameCode(nint f) => f >= 0x140001000 && f < 0x150000000;
+
+    /// <summary>Reads a getter/setter property (bool or s32) through the game's own getter; null if not available.</summary>
+    public static int? GetPseudo(MtObject o, string name)
+    {
+        var p = Find(o, name);
+        if (p == null || !p.IsProperty || p.IsArray || p.Getter == 0 || !InGameCode(p.Getter)) return null;
+        if (p.Type == PropType.Bool) return ((delegate* unmanaged<nint, byte>)p.Getter)(o.Instance) != 0 ? 1 : 0;
+        if (p.Type == PropType.S32) return ((delegate* unmanaged<nint, int>)p.Getter)(o.Instance);
+        return null;
+    }
+
+    /// <summary>Writes a getter/setter property (bool or s32) through the game's own setter.</summary>
+    public static bool SetPseudo(MtObject o, string name, int value)
+    {
+        var p = Find(o, name);
+        if (p == null || !p.IsProperty || p.IsArray || p.Setter == 0 || !InGameCode(p.Setter)) return false;
+        if (p.Type == PropType.Bool) ((delegate* unmanaged<nint, byte, void>)p.Setter)(o.Instance, (byte)(value != 0 ? 1 : 0));
+        else if (p.Type == PropType.S32) ((delegate* unmanaged<nint, int, void>)p.Setter)(o.Instance, value);
+        else return false;
+        return true;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern nuint VirtualQuery(nint address, out MemoryInfo info, nuint length);
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MemoryInfo
+    {
+        public nint BaseAddress, AllocationBase;
+        public uint AllocationProtect;
+        public ushort PartitionId;
+        public nint RegionSize;
+        public uint State, Protect, Type;
+    }
+
+    /// <summary>True if [p, p+length) is committed, readable memory (asks Windows; for following unknown pointers).</summary>
+    public static bool IsMapped(nint p, long length)
+    {
+        if (!IsReadable(p)) return false;
+        nint at = p, end = p + (nint)length;
+        while (at < end)
+        {
+            if (VirtualQuery(at, out var mi, (nuint)sizeof(MemoryInfo)) == 0) return false;
+            const uint Commit = 0x1000, Guard = 0x100, NoAccess = 0x01;
+            const uint Readable = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
+            if (mi.State != Commit || (mi.Protect & Guard) != 0 || (mi.Protect & NoAccess) != 0 || (mi.Protect & Readable) == 0) return false;
+            at = mi.BaseAddress + mi.RegionSize;
+        }
+        return true;
+    }
+
+    /// <summary>The objects of an array property (e.g. a model's mpMaterials), through the game's getter.</summary>
+    public static List<nint> Objects(MtObject o, string name)
+    {
+        var list = new List<nint>();
+        var p = Find(o, name);
+        if (p == null || !p.IsArray || !p.IsProperty || p.Getter == 0 || !InGameCode(p.Getter) || p.GetCount == 0 || !InGameCode(p.GetCount)) return list;
+        int n = Math.Min(ArrayCount(o, p), 256);
+        for (int i = 0; i < n; i++)
+        {
+            nint m = ArrayPointer(o, p, i);
+            if (m != 0 && IsMapped(m, 8)) list.Add(m);
+        }
+        return list;
+    }
+
     public static bool IsReadable(nint p) => p > 0x10000 && p < 0x7FFF_FFFF_FFFF && (p & 7) == 0;
 
     public static bool Finite(Matrix4x4 m) =>

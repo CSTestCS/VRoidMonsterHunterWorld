@@ -28,6 +28,25 @@ internal sealed unsafe class AvatarUnit
     public bool DriveAll { get; private set; }
     public bool WetRateWritable => _wetRateOffset >= 0;
     public string WetStatus { get; private set; } = "";
+    public string CullStatus { get; private set; } = "not set yet";
+    private int _cullFrame;
+
+    /// <summary>
+    /// The game fades ordinary objects out when the camera comes close ("pass-through", the fade the "New
+    /// Camera" plugin can turn off), which hid the avatar when looking up while the hunter's weapon stayed.
+    /// The avatar is taken out of it, and takes the hunter's own culling settings.
+    /// </summary>
+    private void MatchHunterCulling(Unit hunter)
+    {
+        var unit = Unit!;
+        var before = $"{Reflect.GetPseudo(unit, "mPassThrough")}/{Reflect.GetPseudo(unit, "mPassThroughCulling")}";
+        var hunterPt = $"{Reflect.GetPseudo(hunter, "mPassThrough")}/{Reflect.GetPseudo(hunter, "mPassThroughCulling")}";
+        Reflect.SetPseudo(unit, "mPassThrough", 0);
+        Reflect.SetPseudo(unit, "mPassThroughCulling", 0);
+        if (Reflect.GetPseudo(hunter, "mVFCullLevel") is int level) Reflect.SetPseudo(unit, "mVFCullLevel", level);
+        if (Reflect.GetPseudo(hunter, "mLinkParentFarCulling") is int far) Reflect.SetPseudo(unit, "mLinkParentFarCulling", far);
+        CullStatus = $"pass-through fade/culling: hunter {hunterPt}, avatar was {before}, now {Reflect.GetPseudo(unit, "mPassThrough")}/{Reflect.GetPseudo(unit, "mPassThroughCulling")}; culling level {Reflect.GetPseudo(unit, "mVFCullLevel")} (hunter {Reflect.GetPseudo(hunter, "mVFCullLevel")})";
+    }
     private static long _modelBaseSize = -1;
     /// <summary>Size of the game's uModel class: fields below it mean the same in every model class.</summary>
     private static long ModelBaseSize => _modelBaseSize >= 0 ? _modelBaseSize : (_modelBaseSize = MtDti.Find("uModel")?.Size ?? 0);
@@ -104,6 +123,7 @@ internal sealed unsafe class AvatarUnit
             _vtable = *(nint*)unit.Instance;
             _wetRateOffset = Reflect.Find(unit, "mWetRate")?.Offset ?? -1;   // plain field only, no setter calls
             _joints.Reset();
+            _cullFrame = 0;
             DriveAll = false; _mismatch = 0; _matches = 0; _checkPending = false;
             Status = $"created ({cls})";
             Log.Info($"{GameLog.Tag} avatar model {ModelPath} created as {cls}");
@@ -146,6 +166,7 @@ internal sealed unsafe class AvatarUnit
         if (!hunter.Valid || !Alive) return;
         GameLog.Phase("drive avatar joints");
         var unit = Unit!;
+        if (hunter.Player is Unit hu && _cullFrame++ % 120 == 0) { GameLog.Phase("avatar culling settings"); MatchHunterCulling(hu); }
         if (!_joints.Bind(unit)) { Status = "waiting for the avatar's joints (" + _joints.Status + ")"; return; }
         if (_joints.Count < Rig.Bones.Count) { Status = $"the avatar model has {_joints.Count} joints, expected {Rig.Bones.Count}"; return; }
 
@@ -189,6 +210,10 @@ internal sealed unsafe class AvatarUnit
         if (wetField >= 0x10 && wetField + 4 <= ModelBaseSize) { unit.Set((nint)wetField, Math.Clamp(wetness, 0f, 1f)); WetStatus = $"written to 0x{wetField:X}"; }
         else if (wetField >= 0) WetStatus = $"the armour keeps it at 0x{wetField:X}, outside what the avatar's model object has (0x{ModelBaseSize:X})";
         else WetStatus = "the armour's wetness field is not found yet";
+        // the hunter's materials keep the wetness for the shader; the avatar's materials (copies of the body
+        // armour's) get it written to the same place once the mod has found it
+        int wrote = HunterParts.WriteMaterialWetness(unit, Math.Clamp(wetness, 0f, 1f));
+        if (wrote > 0) WetStatus = $"written to {wrote} of the avatar's materials";
 
         for (int k = 0; k < _checkBones.Length; k++)
         {

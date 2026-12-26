@@ -499,6 +499,85 @@ internal sealed unsafe class HunterParts
         else WetSearch = $"searching ({_wetCandidates.Count} candidates after {_wetSamples} samples; stay wet a little longer)";
     }
 
+    // ---- where the hunter's materials keep their wetness ----
+    // Armour keeps its wetness in a field only armour has (0x540), so writing it on the avatar does nothing.
+    // The shader reads it from the model's materials (mpMaterials): the mod looks, in the body's materials and
+    // one pointer deep, for the float that follows the hunter's wetness, then writes the same place in the
+    // avatar's materials, which are copies of the body armour's (same class, same layout).
+    private const int MatScan = 0x600, MatPtrScan = 0x200, MatDeepScan = 0x400;
+    private static long _matPtr = -2, _matOff = -1;   // pointer field (-1: in the material itself) and offset
+    private static nint _matVTable;
+    public static string MaterialWetSearch { get; private set; } = "waits until the hunter is wet";
+    private readonly Dictionary<(long Ptr, long Off), (float Last, int Distinct)> _matCandidates = new();
+    private int _matSamples;
+
+    private static nint MatBase(nint mat, long ptr)
+    {
+        if (ptr < 0) return mat;
+        nint deep = *(nint*)(mat + ptr);
+        return Reflect.IsMapped(deep, MatDeepScan) ? deep : 0;
+    }
+
+    private void SearchMaterialWet(MtObject player, float[] w)
+    {
+        if (_matOff >= 0) return;
+        float max = w.Max();
+        if (max < 0.05f || max > 0.995f) return;
+        var mats = Reflect.Objects(player, "mpMaterials");
+        if (mats.Count == 0) { MaterialWetSearch = "the hunter's materials could not be read"; return; }
+        _matSamples++;
+        var seen = new HashSet<(long, long)>();
+        void Look(nint mat, long ptr, nint at, long len)
+        {
+            if (!Reflect.IsMapped(at, len)) return;
+            for (long off = 0; off + 4 <= len; off += 4)
+            {
+                float v = *(float*)(at + off);
+                if (!float.IsFinite(v) || v < 0.04f || v > 1f || !w.Any(x => MathF.Abs(x - v) < 0.0005f)) continue;
+                var key = (ptr, off);
+                if (!seen.Add(key)) continue;
+                var c = _matCandidates.TryGetValue(key, out var k) ? k : (Last: -1f, Distinct: 0);
+                _matCandidates[key] = (v, c.Distinct + (MathF.Abs(c.Last - v) > 0.002f ? 1 : 0));
+            }
+        }
+        foreach (var mat in mats.Take(16))
+        {
+            Look(mat, -1, mat, MatScan);
+            if (!Reflect.IsMapped(mat, MatPtrScan)) continue;
+            for (long po = 8; po < MatPtrScan; po += 8)
+            {
+                nint deep = *(nint*)(mat + po);
+                if (deep != mat && Reflect.IsReadable(deep)) Look(mat, po, deep, MatDeepScan);
+            }
+        }
+        foreach (var key in _matCandidates.Keys.Where(k => !seen.Contains(k)).ToList()) _matCandidates.Remove(key);
+        var best = _matCandidates.Where(kv => kv.Value.Distinct >= 4).OrderBy(kv => kv.Key.Ptr).ThenBy(kv => kv.Key.Off).Select(kv => kv.Key).FirstOrDefault((Ptr: -2L, Off: -1L));
+        if (best.Off >= 0)
+        {
+            _matPtr = best.Ptr; _matOff = best.Off; _matVTable = *(nint*)mats[0];
+            MaterialWetSearch = best.Ptr < 0 ? $"found at 0x{best.Off:X} in each material" : $"found at 0x{best.Off:X} behind the pointer at 0x{best.Ptr:X} of each material";
+            GameLog.Step("material wetness field found");
+            Log.Info($"{GameLog.Tag} material wetness: {MaterialWetSearch}");
+        }
+        else MaterialWetSearch = $"searching ({_matCandidates.Count} candidates after {_matSamples} samples; stay wet a little longer)";
+    }
+
+    /// <summary>Writes the wetness into the avatar's materials where the hunter's keep it; how many were written.</summary>
+    public static int WriteMaterialWetness(MtObject avatar, float wet)
+    {
+        if (_matOff < 0) return 0;
+        int n = 0;
+        foreach (var mat in Reflect.Objects(avatar, "mpMaterials"))
+        {
+            if (*(nint*)mat != _matVTable) continue;   // only the same kind of material object
+            nint at = MatBase(mat, _matPtr);
+            if (at == 0 || !Reflect.IsMapped(at + (nint)_matOff, 4)) continue;
+            *(float*)(at + (nint)_matOff) = wet;
+            n++;
+        }
+        return n;
+    }
+
     /// <summary>
     /// Reads the hunter's wetness and snow. Wetness comes from the player's own wetness values (the largest
     /// of the four regions); the named-property probe below is only a fallback and reports what it finds.
@@ -514,6 +593,7 @@ internal sealed unsafe class HunterParts
             wet = pw.Max();
             source = $"hunter (head {pw[0]:0.##}, body {pw[1]:0.##}, waist {pw[2]:0.##}, legs {pw[3]:0.##})";
             SearchWetField(pw);
+            SearchMaterialWet(player, pw);
         }
         void Probe(MtObject o, string label)
         {
