@@ -205,16 +205,6 @@ internal sealed unsafe class AvatarUnit
         // the hunter's transparency (fully drawn normally; the game fades the hunter near the camera)
         if (float.IsFinite(Transparency)) unit.Set((nint)0x314, Transparency);
         if (_wetRateOffset >= 0) unit.Set((nint)_wetRateOffset, Math.Clamp(wetness, 0f, 1f));
-        // the field armour pieces keep their wetness in, once found, if every model has it (uModel's part)
-        long wetField = HunterParts.ArmourWetOffset;
-        if (wetField >= 0x10 && wetField + 4 <= ModelBaseSize) { unit.Set((nint)wetField, Math.Clamp(wetness, 0f, 1f)); WetStatus = $"written to 0x{wetField:X}"; }
-        else if (wetField >= 0) WetStatus = $"the armour keeps it at 0x{wetField:X}, outside what the avatar's model object has (0x{ModelBaseSize:X})";
-        else WetStatus = "the armour's wetness field is not found yet";
-        // the hunter's materials keep the wetness for the shader; the avatar's materials (copies of the body
-        // armour's) get it written to the same place once the mod has found it
-        int wrote = HunterParts.WriteMaterialWetness(unit, Math.Clamp(wetness, 0f, 1f));
-        if (wrote > 0) WetStatus = $"written to {wrote} of the avatar's materials";
-
         for (int k = 0; k < _checkBones.Length; k++)
         {
             int b = _checkBones[k];

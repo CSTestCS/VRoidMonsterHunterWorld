@@ -76,6 +76,8 @@ public sealed class WeatherSettings
     public float ExtraSnow { get; set; }
     /// <summary>How quickly the avatar dries / sheds snow when the game gives no value (per second).</summary>
     public float DryingSpeed { get; set; } = 0.05f;
+    /// <summary>Show the wet-looking copy of the avatar (darker, glossier) while she is wet.</summary>
+    public bool WetLook { get; set; } = true;
 }
 
 /// <summary>Everything the user can change. Stored as settings.json next to the plugin.</summary>

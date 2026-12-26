@@ -25,6 +25,8 @@ public sealed class NativeBuildResult
     public readonly Dictionary<string, byte[]> Files = new();
     /// <summary>Game-relative path of the avatar model, without extension.</summary>
     public string ModelPath = "";
+    /// <summary>The wet-looking copy (same mesh, darker and glossier materials); empty if not built.</summary>
+    public string WetModelPath = "";
     public readonly List<string> Log = new();
     public string Title = "";
     public int Vertices, Triangles, Bones, PhysicsJoints;
@@ -76,6 +78,8 @@ public static class NativeModelBuilder
         var materials = new MaterialBuilder(req.Store, formats, null);
         var mats = materials.Build(vrm, s, req.AvatarKey, folder + "\\tex", req.Progress);
         res.Log.AddRange(materials.Notes.Distinct());
+        Step("Building the wet look");
+        var wetMats = materials.Build(vrm, s, req.AvatarKey, folder + "\\tex", req.Progress, folder + "\\tex\\wet");
 
         Step("Converting meshes");
         var mesh = AvatarMesh.Build(rig, m => m < mats.Hidden.Count && mats.Hidden[m]);
@@ -86,6 +90,7 @@ public static class NativeModelBuilder
         var (flip, windingNote) = GameWinding(template);
         res.Log.Add(windingNote);
         res.Log.Add($"Hunter template mesh: level of detail 0x{flags.Lod:X}, visible condition {flags.VisibleCondition} (the avatar uses every level)");
+        var allParts = new List<Mod3MeshPart>();
         foreach (var sm in mesh.Submeshes)
         {
             int matIndex = sm.Material >= 0 && sm.Material < mats.MaterialNames.Count ? sm.Material : 0;
@@ -97,12 +102,28 @@ public static class NativeModelBuilder
                 // avatar then vanished when the camera came close (looking up) and the game switched level
                 part.Flags.Lod = 0xFFFF;
                 part.Boxes = BoundingBoxes(part, model.Bones);
+                allParts.Add(part);
                 model.Meshes.Add(part);
                 res.Vertices += part.Positions.Length;
                 res.Triangles += part.Indices.Length / 3;
             }
         }
         if (model.Meshes.Count == 0) throw new InvalidDataException("The VRM has no visible meshes");
+        // Each mesh's culling boxes are made as large as the whole avatar, around each bone. The avatar vanished
+        // when the camera was low (looking up) while the weapon stayed: most likely its tight per-bone boxes were
+        // placed differently than the game reads them and fell behind the ground. Large boxes keep every part
+        // drawn whenever the avatar is anywhere near the view; one avatar's extra draw cost is negligible.
+        var ext = Vector3.Zero;
+        foreach (var part in allParts) foreach (var p in part.Positions) ext = Vector3.Max(ext, Vector3.Abs(p));
+        float reach = MathF.Max(ext.X, MathF.Max(ext.Y, ext.Z)) * 1.25f;
+        foreach (var part in allParts)
+            foreach (var box in part.Boxes)
+            {
+                var half = new Vector3(reach);
+                box.Center = Vector3.Zero; box.Radius = half.Length();
+                box.Min = new Vector4(-half, 0); box.Max = new Vector4(half, 0);
+                box.Obb = Matrix4x4.Identity; box.ObbExtent = new Vector4(half, 0);
+            }
         SetBounds(model);
         res.Bones = rig.Bones.Count;
         res.PhysicsJoints = rig.Bones.Count(b => b.Spring);
@@ -113,6 +134,11 @@ public static class NativeModelBuilder
         res.Files[res.ModelPath + ".mod3"] = model.Write();
         res.Files[res.ModelPath + ".mrl3"] = mats.Mrl3;
         foreach (var (p, d) in mats.Textures) res.Files[p] = d;
+        // the wet copy: the same mesh with its own materials (the game pairs .mod3 and .mrl3 by name)
+        res.WetModelPath = $"{folder}\\avatar_wet";
+        res.Files[res.WetModelPath + ".mod3"] = res.Files[res.ModelPath + ".mod3"];
+        res.Files[res.WetModelPath + ".mrl3"] = wetMats.Mrl3;
+        foreach (var (p, d) in wetMats.Textures) res.Files[p] = d;
         Step("Done");
         return res;
     }
@@ -307,11 +333,10 @@ public static class NativeModelBuilder
         var list = new List<Mod3BoundingBox>();
         foreach (var (b, (rmin, rmax)) in groups.OrderBy(kv => kv.Key))
         {
-            // generous boxes: the posed and physics-driven mesh reaches beyond its rest-pose extent, and a
-            // box that is too small makes the game cull the avatar while it is still on screen
-            var center = (rmin + rmax) * 0.5f;
-            var half = (rmax - rmin) * 0.5f * 1.5f + new Vector3(5f);
-            var min = center - half; var max = center + half;
+            // tight boxes, as the game's own models have (2.13's enlarged ones did not stop the culling)
+            var min = rmin; var max = rmax;
+            var center = (min + max) * 0.5f;
+            var half = (max - min) * 0.5f;
             if (list.Count >= 255) break;
             list.Add(new Mod3BoundingBox
             {
@@ -330,9 +355,6 @@ public static class NativeModelBuilder
             foreach (var p in part.Positions) { min = Vector3.Min(min, p); max = Vector3.Max(max, p); }
         if (min.X > max.X) { min = max = Vector3.Zero; }
         m.BoundCenter = (min + max) * 0.5f;
-        // the whole avatar's bounds, doubled for poses, physics and the height scale
-        var c = (min + max) * 0.5f; var h = (max - min) * 0.5f;
-        min = c - h * 2f; max = c + h * 2f;
         m.BoundRadius = (max - min).Length() * 0.5f;
         m.BoundMin = new Vector4(min, 0);
         m.BoundMax = new Vector4(max, 0);

@@ -592,8 +592,7 @@ internal sealed unsafe class HunterParts
         {
             wet = pw.Max();
             source = $"hunter (head {pw[0]:0.##}, body {pw[1]:0.##}, waist {pw[2]:0.##}, legs {pw[3]:0.##})";
-            SearchWetField(pw);
-            SearchMaterialWet(player, pw);
+
         }
         void Probe(MtObject o, string label)
         {
