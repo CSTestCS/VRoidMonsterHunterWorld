@@ -22,18 +22,20 @@ public readonly record struct SurfaceValues(float Roughness, float Metal, float 
 
 public static class SurfacePresets
 {
+    // The game treats the RMT texture's third channel as see-through (skin and hair at 0.3 showed the floor
+    // through the avatar), so every preset keeps it at 0; soft skin comes from the subsurface channel (alpha).
     public static SurfaceValues Values(SurfacePreset p) => p switch
     {
-        SurfacePreset.Skin => new(0.6f, 0f, 0.3f, 1f),
-        SurfacePreset.Face => new(0.6f, 0f, 0.3f, 1f),
-        SurfacePreset.Hair => new(0.5f, 0f, 0.3f, 0f),
+        SurfacePreset.Skin => new(0.6f, 0f, 0f, 1f),
+        SurfacePreset.Face => new(0.6f, 0f, 0f, 1f),
+        SurfacePreset.Hair => new(0.5f, 0f, 0f, 0f),
         SurfacePreset.Cloth => new(0.85f, 0f, 0f, 0f),
-        SurfacePreset.ThinCloth => new(0.8f, 0f, 0.35f, 0f),
+        SurfacePreset.ThinCloth => new(0.8f, 0f, 0f, 0f),
         SurfacePreset.Leather => new(0.55f, 0f, 0f, 0f),
         SurfacePreset.Metal => new(0.3f, 1f, 0f, 0f),
         SurfacePreset.Glossy => new(0.15f, 0f, 0f, 0f),
         SurfacePreset.Eye => new(0.1f, 0f, 0f, 0f),
-        SurfacePreset.Fur => new(0.95f, 0f, 0.2f, 0f),
+        SurfacePreset.Fur => new(0.95f, 0f, 0f, 0f),
         SurfacePreset.Unlit => new(1f, 0f, 0f, 0f),
         _ => new(0.8f, 0f, 0f, 0f),
     };
