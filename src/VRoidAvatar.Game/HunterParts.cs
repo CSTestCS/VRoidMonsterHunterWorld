@@ -53,7 +53,7 @@ internal sealed unsafe class HunterParts
             // new hunter object or new stage: the cached units may be gone; drop them without touching them
             _generation = hunter.Generation;
             Parts.Clear();
-            _savedTransparency.Clear();
+            _hiddenModels.Clear();   // the resources may have been unloaded with the old stage: not touched
             _frame = 0;
             Wetness = Snow = -1;
         }
@@ -63,7 +63,6 @@ internal sealed unsafe class HunterParts
         // the hunter's transparency as the game sets it (not while this mod writes it)
         var pu = (Unit)player;
         float t = pu.Get<float>((nint)TransparencyOffset);
-        if (_savedTransparency.TryGetValue(pu.Instance, out var saved)) t = saved;
         HunterTransparency = float.IsFinite(t) && t >= 0 && t <= 1.001f ? t : float.NaN;
         GameLog.Phase("hide hunter parts");
         Apply(s, avatarVisible);
@@ -92,27 +91,83 @@ internal sealed unsafe class HunterParts
     }
 
     // ---- hiding ---------------------------------------------------------------------------------------
-    // SharpPluginLoader's Unit.Draw is a guessed bit of the unit flags; the game re-sets it every frame and on
-    // the hunter it only darkened the model. The game's own "Draw" property (getter/setter in its type
-    // information) is used instead, re-applied every frame. The second method writes mTransparency = 0.
-    // Setters are only called if their address lies in the game's code; the Draw result is read back.
+    // The hunter's pieces are hidden in their model resource (rModel, at the unit's model field): its mesh
+    // table (pointer at 0xC8, count at 0xD0, 80 bytes per mesh) holds a visibility value in each mesh's first
+    // 16 bits. Hiding moves that value into the mesh's spare 16 bits at +10 (zero otherwise) and writes 0;
+    // showing moves it back. This is the technique the "New Camera" plugin uses to toggle armour parts.
+    // Neither the unit's draw flag nor its transparency hides anything: the game drives those every frame.
+    // The resource is shared by every model loaded from the same file, so other hunters wearing the same
+    // piece lose it on this screen too; nothing is saved or sent, and showing restores it.
 
     public static string HideStatus { get; private set; } = "not tried yet";
-    private string _method = "";
-    private readonly Dictionary<nint, float> _savedTransparency = new();
+    private const int MeshTable = 0xC8, MeshCount = 0xD0, MeshSize = 80;
     private const long TransparencyOffset = 0x314;  // uModel::mTransparency (plain field)
+    // model resources this mod hid meshes in (resource -> unit it was found through)
+    private readonly Dictionary<nint, nint> _hiddenModels = new();
 
     /// <summary>The hunter's own transparency value, as the game set it (the avatar copies it); NaN if unknown.</summary>
     public float HunterTransparency { get; private set; } = float.NaN;
 
-    private static bool InGameCode(nint f) => f >= 0x140001000 && f < 0x150000000;
+    private static nint ModelOf(Unit u) => _modelOffset >= 0 ? *(nint*)(u.Instance + _modelOffset) : 0;
 
-    private static bool? GetDraw(Unit u)
+    /// <summary>Sets every mesh of a model resource hidden or shown; returns how many meshes it changed, -1 if unreadable.</summary>
+    private static int SetMeshes(nint model, bool hide, bool ours = false)
     {
-        var p = Reflect.Find(u, "Draw");
-        if (p == null || p.IsArray || p.Offset >= 0 || p.Getter == 0 || !InGameCode(p.Getter)) return null;
-        return ((delegate* unmanaged<nint, byte>)p.Getter)(u.Instance) != 0;
+        if (model == 0 || !Reflect.IsReadable(model)) return -1;
+        nint meshes = *(nint*)(model + MeshTable);
+        int count = *(int*)(model + MeshCount);
+        if (meshes == 0 || count <= 0 || count > 8192) return -1;
+        if (!Reflect.IsReadable(meshes) || !Reflect.IsReadable(meshes + (count - 1) * MeshSize)) return -1;
+        int changed = 0;
+        for (int i = 0; i < count; i++)
+        {
+            ushort* vis = (ushort*)(meshes + i * MeshSize);
+            ushort* stash = (ushort*)(meshes + i * MeshSize + 10);
+            if (hide && *vis != 0 && *stash == 0) { *stash = *vis; *vis = 0; changed++; }
+            else if (hide && ours && *vis != 0) { *vis = 0; changed++; }   // the game wrote the value back; the stash still holds it
+            else if (!hide && *vis == 0 && *stash != 0) { *vis = *stash; *stash = 0; changed++; }
+        }
+        return changed;
     }
+
+    private void Hide(HunterPart part)
+    {
+        nint model = ModelOf(part.Unit);
+        if (model == 0) { HideStatus = "the model field is not known yet"; return; }
+        int changed = SetMeshes(model, true, _hiddenModels.ContainsKey(model));
+        if (changed < 0) { HideStatus = $"the mesh table of {part.Kind} could not be read"; return; }
+        if (!part.HiddenByUs)
+        {
+            GameLog.Step("hide a hunter part (meshes)");
+            part.HiddenByUs = true;
+            _hidden[part.Unit.Instance] = part.VTable;
+        }
+        _hiddenModels[model] = part.Unit.Instance;
+        HideStatus = $"working ({_hiddenModels.Count} models hidden)";
+    }
+
+    private void Show(HunterPart part)
+    {
+        nint model = ModelOf(part.Unit);
+        if (model != 0 && _hiddenModels.Remove(model)) SetMeshes(model, false);
+        part.HiddenByUs = false;
+        _hidden.Remove(part.Unit.Instance);
+    }
+
+    /// <summary>Applies the hiding to every live part; called each update and again right after the hunter animates.</summary>
+    public void Apply(AvatarSettings s, bool avatarVisible)
+    {
+        foreach (var part in Parts)
+        {
+            if (!Alive(part)) continue;
+            bool hide = avatarVisible && ShouldHide(part.Kind, s);
+            if (hide) Hide(part);
+            else if (part.HiddenByUs) Show(part);
+        }
+    }
+
+    // kept for the avatar's own visibility: the game's Draw property
+    private static bool InGameCode(nint f) => f >= 0x140001000 && f < 0x150000000;
 
     public static bool SetDraw(Unit u, bool value)
     {
@@ -120,62 +175,6 @@ internal sealed unsafe class HunterParts
         if (p == null || p.IsArray || p.Offset >= 0 || p.Setter == 0 || !InGameCode(p.Setter)) return false;
         ((delegate* unmanaged<nint, byte, void>)p.Setter)(u.Instance, (byte)(value ? 1 : 0));
         return true;
-    }
-
-    private static bool UsesTransparency(AvatarSettings s) => s.HideMethod == "transparency";
-
-    private void Hide(HunterPart part, AvatarSettings s)
-    {
-        var u = part.Unit;
-        if (UsesTransparency(s))
-        {
-            if (!_savedTransparency.ContainsKey(u.Instance)) _savedTransparency[u.Instance] = u.Get<float>((nint)TransparencyOffset);
-            u.Set((nint)TransparencyOffset, 0f);
-            if (!part.HiddenByUs) GameLog.Step("hide a hunter part (transparency)");
-            HideStatus = "transparency set to 0 every frame";
-        }
-        else
-        {
-            bool? shown = GetDraw(u);
-            if (shown == null) { HideStatus = $"{part.Class} has no usable Draw property"; return; }
-            if (shown == true)
-            {
-                if (!part.HiddenByUs) GameLog.Step("hide a hunter part (Draw property)");
-                if (!SetDraw(u, false)) { HideStatus = $"{part.Class} has no usable Draw setter"; return; }
-                if (GetDraw(u) != false) { HideStatus = $"the game kept {part.Kind} drawn after Draw = false"; GameLog.Step("Draw = false did not take"); return; }
-            }
-            HideStatus = "Draw property set to false every frame";
-        }
-        part.HiddenByUs = true;
-        _hidden[u.Instance] = part.VTable;
-    }
-
-    private void Show(HunterPart part)
-    {
-        var u = part.Unit;
-        if (_savedTransparency.Remove(u.Instance, out var t)) u.Set((nint)TransparencyOffset, t);
-        if (_method != "transparency") SetDraw(u, true);
-        part.HiddenByUs = false;
-        _hidden.Remove(u.Instance);
-    }
-
-    /// <summary>Applies the hiding to every live part; called each update and again right after the hunter animates.</summary>
-    public void Apply(AvatarSettings s, bool avatarVisible)
-    {
-        if (_method != s.HideMethod)
-        {
-            // method changed: undo the old one first
-            foreach (var part in Parts) if (part.HiddenByUs && Alive(part)) Show(part);
-            _savedTransparency.Clear();
-            _method = s.HideMethod;
-        }
-        foreach (var part in Parts)
-        {
-            if (!Alive(part)) continue;
-            bool hide = avatarVisible && ShouldHide(part.Kind, s);
-            if (hide) Hide(part, s);
-            else if (part.HiddenByUs) Show(part);
-        }
     }
 
     // per class (by vtable): is it a model, and how many bytes the object has (reads stay inside it)

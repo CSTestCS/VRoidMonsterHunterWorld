@@ -82,7 +82,9 @@ Physics              VRoid spring bones (hair, skirt...): stiffness, gravity, da
                      body collision, joints per chain.
 Water & snow         follow the hunter's wetness / snow, extra wetness / snow, drying speed.
 Hunter               which hunter parts to hide (helm, body, arms, waist, legs, face, hair,
-                     weapon). Hiding only affects your screen.
+                     weapon). Hiding only affects your screen. The game shares one
+                     model per armour piece, so another hunter wearing the same
+                     piece also loses it on your screen while it is hidden.
 Troubleshooting      status, scale, bone mapping, build log.
 
 

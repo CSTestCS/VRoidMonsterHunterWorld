@@ -102,8 +102,6 @@ public sealed class AvatarSettings
     public bool HideFace { get; set; } = true;
     public bool HideHair { get; set; } = true;
     public bool HideWeapon { get; set; }
-    /// <summary>How the hunter's pieces are hidden: "draw" (the game's Draw property) or "transparency".</summary>
-    public string HideMethod { get; set; } = "draw";
 
     public PhysicsSettings Physics { get; set; } = new();
     public LightingSettings Lighting { get; set; } = new();
