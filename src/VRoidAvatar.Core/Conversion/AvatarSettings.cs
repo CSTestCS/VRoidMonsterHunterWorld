@@ -102,6 +102,8 @@ public sealed class AvatarSettings
     public bool HideFace { get; set; } = true;
     public bool HideHair { get; set; } = true;
     public bool HideWeapon { get; set; }
+    /// <summary>Fade the avatar out like the game fades the hunter when the camera comes close (off: always drawn).</summary>
+    public bool FadeNearCamera { get; set; }
 
     public PhysicsSettings Physics { get; set; } = new();
     public LightingSettings Lighting { get; set; } = new();

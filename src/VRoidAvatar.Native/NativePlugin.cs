@@ -156,7 +156,7 @@ public sealed class NativePlugin : IPlugin
         if (_hunter.Stable) { GameLog.Phase("update: avatar visibility"); _unit?.SetVisible(show); }
         _parts.Update(_hunter, _settings, show && _unit?.Alive == true);
         _weather.Update(_settings, _parts, deltaTime);
-        if (_unit != null) _unit.Transparency = _parts.HunterTransparency;
+        if (_unit != null) _unit.Transparency = _settings.FadeNearCamera ? _parts.HunterTransparency : 1f;   // the game fades the hunter out when the camera is low or close
         // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
         // avatar in place when that event does not fire (cutscenes, menus)
         if (show && !_animatedThisFrame) _unit?.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
@@ -177,10 +177,13 @@ public sealed class NativePlugin : IPlugin
         GameLog.Phase("animation: hunter");
         GameLog.Step("drive after hunter animation");
         if (!_hunter.Update()) return;
+        // after a scene change (canteen meal, cutscene, stage) the cached units may be gone: wait for the
+        // next update to drop them and the hunter to settle before touching anything
+        if (_hunter.Generation != _generation || !_hunter.Stable) return;
         _unit.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
         _animatedThisFrame = true;
         // hide again right after the hunter's own update, in case the game showed its pieces during it
-        _parts.Apply(_settings, _unit.Alive);
+        _parts.Apply(_hunter, _settings, _unit.Alive);
         GameLog.Phase("idle");
     }
 

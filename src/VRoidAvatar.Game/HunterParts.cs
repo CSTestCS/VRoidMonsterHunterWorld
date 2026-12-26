@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using SharpPluginLoader.Core;
 using SharpPluginLoader.Core.Resources;
 using VRoidAvatar.Conversion;
@@ -65,7 +66,7 @@ internal sealed unsafe class HunterParts
         float t = pu.Get<float>((nint)TransparencyOffset);
         HunterTransparency = float.IsFinite(t) && t >= 0 && t <= 1.001f ? t : float.NaN;
         GameLog.Phase("hide hunter parts");
-        Apply(s, avatarVisible);
+        Apply(hunter, s, avatarVisible);
         if (_frame % 6 == 1) { GameLog.Phase("read hunter wetness"); ReadWeather(player); }
     }
 
@@ -111,9 +112,20 @@ internal sealed unsafe class HunterParts
     private static nint ModelOf(Unit u) => _modelOffset >= 0 ? *(nint*)(u.Instance + _modelOffset) : 0;
 
     /// <summary>Sets every mesh of a model resource hidden or shown; returns how many meshes it changed, -1 if unreadable.</summary>
+    // vtable of the game's model resource class (rModel), from the first model whose path checked out
+    private static nint _rModelVTable;
+
     private static int SetMeshes(nint model, bool hide, bool ours = false)
     {
         if (model == 0 || !Reflect.IsReadable(model)) return -1;
+        nint vt = *(nint*)model;
+        if (_rModelVTable == 0)
+        {
+            var path = Marshal.PtrToStringAnsi(model + 12) ?? "";
+            if (!path.StartsWith("pl\\") || vt < 0x140000000 || vt >= 0x150000000) return -1;
+            _rModelVTable = vt;
+        }
+        if (vt != _rModelVTable) return -1;   // not (or no longer) a model resource: never written
         nint meshes = *(nint*)(model + MeshTable);
         int count = *(int*)(model + MeshCount);
         if (meshes == 0 || count <= 0 || count > 8192) return -1;
@@ -155,8 +167,10 @@ internal sealed unsafe class HunterParts
     }
 
     /// <summary>Applies the hiding to every live part; called each update and again right after the hunter animates.</summary>
-    public void Apply(AvatarSettings s, bool avatarVisible)
+    public void Apply(HunterTracker hunter, AvatarSettings s, bool avatarVisible)
     {
+        // parts found before a scene change may have been freed: they are dropped on the next update
+        if (hunter.Generation != _generation || !hunter.Stable) return;
         foreach (var part in Parts)
         {
             if (!Alive(part)) continue;

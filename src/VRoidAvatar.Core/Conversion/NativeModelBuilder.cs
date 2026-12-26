@@ -301,10 +301,13 @@ public static class NativeModelBuilder
                 groups[b] = groups.TryGetValue(b, out var g) ? (Vector3.Min(g.Min, lp), Vector3.Max(g.Max, lp)) : (lp, lp);
             }
         var list = new List<Mod3BoundingBox>();
-        foreach (var (b, (min, max)) in groups.OrderBy(kv => kv.Key))
+        foreach (var (b, (rmin, rmax)) in groups.OrderBy(kv => kv.Key))
         {
-            var center = (min + max) * 0.5f;
-            var half = (max - min) * 0.5f;
+            // generous boxes: the posed and physics-driven mesh reaches beyond its rest-pose extent, and a
+            // box that is too small makes the game cull the avatar while it is still on screen
+            var center = (rmin + rmax) * 0.5f;
+            var half = (rmax - rmin) * 0.5f * 1.5f + new Vector3(5f);
+            var min = center - half; var max = center + half;
             if (list.Count >= 255) break;
             list.Add(new Mod3BoundingBox
             {
@@ -323,6 +326,9 @@ public static class NativeModelBuilder
             foreach (var p in part.Positions) { min = Vector3.Min(min, p); max = Vector3.Max(max, p); }
         if (min.X > max.X) { min = max = Vector3.Zero; }
         m.BoundCenter = (min + max) * 0.5f;
+        // the whole avatar's bounds, doubled for poses, physics and the height scale
+        var c = (min + max) * 0.5f; var h = (max - min) * 0.5f;
+        min = c - h * 2f; max = c + h * 2f;
         m.BoundRadius = (max - min).Length() * 0.5f;
         m.BoundMin = new Vector4(min, 0);
         m.BoundMax = new Vector4(max, 0);
