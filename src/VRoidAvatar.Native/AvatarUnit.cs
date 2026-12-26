@@ -52,14 +52,6 @@ internal sealed unsafe class AvatarUnit
     }
 
     public IEnumerable<string> VisibilityLog => _visLog;
-
-    /// <summary>Adds an event line to the visibility report.</summary>
-    public void Note(string what)
-    {
-        _visLog.Enqueue($"{DateTime.Now:HH:mm:ss.fff} EVENT {what}");
-        while (_visLog.Count > 300) _visLog.Dequeue();
-        _lastVis = "";
-    }
     private int _cullFrame;
 
     /// <summary>
@@ -76,12 +68,6 @@ internal sealed unsafe class AvatarUnit
         Reflect.SetPseudo(unit, "mPassThroughCulling", 0);
         if (Reflect.GetPseudo(hunter, "mVFCullLevel") is int level) Reflect.SetPseudo(unit, "mVFCullLevel", level);
         if (Reflect.GetPseudo(hunter, "mLinkParentFarCulling") is int far) Reflect.SetPseudo(unit, "mLinkParentFarCulling", far);
-        // the visibility report showed the hunter (never culled when looking up) with draw mode 0xB and LOD
-        // limit 1, the avatar with 0x9 and 0: the avatar takes the hunter's draw-mode bit 0x2 and LOD limit
-        uint hm = hunter.Get<uint>(0x48), am = unit.Get<uint>(0x48);
-        if ((hm & 0x2) != 0 && (am & 0x2) == 0 && hm < 0x100 && am < 0x100) unit.Set((nint)0x48, am | 0x2u);
-        uint hl = hunter.Get<uint>(0x370);
-        if (hl <= 8) unit.Set((nint)0x370, hl);
         CullStatus = $"pass-through fade/culling: hunter {hunterPt}, avatar was {before}, now {Reflect.GetPseudo(unit, "mPassThrough")}/{Reflect.GetPseudo(unit, "mPassThroughCulling")}; culling level {Reflect.GetPseudo(unit, "mVFCullLevel")} (hunter {Reflect.GetPseudo(hunter, "mVFCullLevel")})";
     }
     private static long _modelBaseSize = -1;

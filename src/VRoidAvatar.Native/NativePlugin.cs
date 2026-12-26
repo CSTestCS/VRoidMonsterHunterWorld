@@ -131,16 +131,11 @@ public sealed class NativePlugin : IPlugin
         {
             // new hunter object or new stage: the avatar unit may have been deleted with the old stage
             _generation = _hunter.Generation;
-            // a new hunter object: the avatar unit may have gone with the old one. A stage change alone keeps a
-            // unit that is still there (the game removes it itself on real area changes; that is noticed below)
-            foreach (var u in Units)
-            {
-                u.Note("scene change: " + _hunter.LastChange);
-                if (_hunter.LastChangeWasHunter || !u.Alive) { u.Forget(); _wetLook.Reset(); }
-            }
+            foreach (var u in Units) u.Forget();
+            _wetLook.Reset();
             _spawnFailures = 0;
         }
-        foreach (var u in Units) if (u.Unit != null && !u.Alive) { u.Note("the game removed the avatar object; making a new one"); u.Forget(); _wetLook.Reset(); }
+        foreach (var u in Units) if (u.Unit != null && !u.Alive) { u.Forget(); _wetLook.Reset(); }
         if (_hunter.Valid) { GameLog.Phase("update: check avatar"); foreach (var u in Units) u.CheckOverride(); }
         GameLog.Phase("update: build");
         FinishBuild();
@@ -175,8 +170,7 @@ public sealed class NativePlugin : IPlugin
         foreach (var u in Units) u.Transparency = _settings.FadeNearCamera ? _parts.HunterTransparency : 1f;   // the game fades the hunter out when the camera is low or close
         // the main drive happens after the hunter's animation (OnEntityAnimationUpdate); this one keeps the
         // avatar in place when that event does not fire (cutscenes, menus)
-        // only when the animation updates stop: mixing the two (this one reads the pose a frame earlier) jittered
-        if (show && !_animatedThisFrame && !_hunter.AnimationFlowing) foreach (var u in Units) u.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
+        if (show && !_animatedThisFrame) foreach (var u in Units) u.Drive(_hunter, _settings, deltaTime, _weather.Wet, true);
         GameLog.Phase("idle");
         _animatedThisFrame = false;
     }
