@@ -198,11 +198,12 @@ internal sealed class WeatherState
     public void Update(AvatarSettings s, HunterParts parts, float dt)
     {
         var w = s.Weather;
-        float targetWet = w.ExtraWetness, targetSnow = w.ExtraSnow;
-        if (w.FollowHunterWetness && parts.Wetness >= 0) targetWet = Math.Max(targetWet, parts.Wetness);
-        if (w.FollowHunterSnow && parts.Snow >= 0) targetSnow = Math.Max(targetSnow, parts.Snow);
-        Wet = Approach(Wet, targetWet, dt, w.DryingSpeed);
-        Snow = Approach(Snow, targetSnow, dt, w.DryingSpeed);
+        // following the hunter: exactly the hunter's value (soaked hunter = soaked avatar, drying together);
+        // "extra" is a floor on top. Without a game value, the avatar dries at its own speed.
+        if (w.FollowHunterWetness && parts.Wetness >= 0) Wet = Math.Clamp(Math.Max(parts.Wetness, w.ExtraWetness), 0f, 1f);
+        else Wet = Approach(Wet, w.ExtraWetness, dt, w.DryingSpeed);
+        if (w.FollowHunterSnow && parts.Snow >= 0) Snow = Math.Clamp(Math.Max(parts.Snow, w.ExtraSnow), 0f, 1f);
+        else Snow = Approach(Snow, w.ExtraSnow, dt, w.DryingSpeed);
     }
 
     private static float Approach(float v, float target, float dt, float drySpeed)

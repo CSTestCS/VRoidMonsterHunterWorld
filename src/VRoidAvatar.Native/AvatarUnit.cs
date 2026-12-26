@@ -29,6 +29,29 @@ internal sealed unsafe class AvatarUnit
     public bool WetRateWritable => _wetRateOffset >= 0;
     public string WetStatus { get; private set; } = "";
     public string CullStatus { get; private set; } = "not set yet";
+
+    // ---- visibility report: every change of the values that decide whether the avatar is drawn ----
+    private readonly Queue<string> _visLog = new();
+    private string _lastVis = "";
+
+    /// <summary>Records the avatar's (and the hunter's) drawing state when it changes; read by the visibility report.</summary>
+    public void SampleVisibility(HunterTracker hunter, bool wanted)
+    {
+        if (!Alive || hunter.Player is not Unit hu) return;
+        var u = Unit!;
+        string State(Unit x) =>
+            $"Draw {Reflect.GetPseudo(x, "Draw")}, flags 0x{x.Get<uint>(0x14):X}, drawMode 0x{x.Get<uint>(0x48):X}, view {Reflect.GetPseudo(x, "mDrawView")}, " +
+            $"transp {x.Get<float>(0x314):0.##}, lodLimit {x.Get<uint>(0x370)}, cull {Reflect.GetPseudo(x, "mVFCullLevel")}, passThrough {Reflect.GetPseudo(x, "mPassThrough")}/{Reflect.GetPseudo(x, "mPassThroughCulling")}";
+        var pos = u.Get<Vector3>(0x160);
+        string joint = _joints.Count > 0 ? $"{Vector3.Distance(_joints.World(0).Translation, hunter.Position):0}" : "?";
+        string line = $"mod wants {(wanted ? "shown" : "hidden")} | avatar: {State(u)}, pos-hunter {Vector3.Distance(pos, hunter.Position):0}, joint0-hunter {joint} | hunter: {State(hu)}";
+        if (line == _lastVis) return;
+        _lastVis = line;
+        _visLog.Enqueue($"{DateTime.Now:HH:mm:ss.fff} {line}");
+        while (_visLog.Count > 300) _visLog.Dequeue();
+    }
+
+    public IEnumerable<string> VisibilityLog => _visLog;
     private int _cullFrame;
 
     /// <summary>

@@ -156,12 +156,13 @@ public sealed class NativePlugin : IPlugin
             if (!_unit.Create(_hunter.Player)) { _spawnFailures++; _status = _unit.Status; }
             else { _parts.Exclude(_unit.Unit!.Instance); CheckTextures(); }
         }
-        if (_unit?.Alive == true && _built != null) { GameLog.Phase("update: wet look"); _wetLook.Find(_unit, _built.WetParams); }
+        if (_unit?.Alive == true && _built != null) { GameLog.Phase("update: wet look"); _wetLook.Find(_built.WetParams); }
         if (_hunter.Valid) { GameLog.Phase("update: probe"); CoordMatrix.Probe(_hunter.Player!, _hunter.Position, _hunter.Rotation, _hunter.Scale); }
         if (_hunter.Stable)
         {
             GameLog.Phase("update: avatar visibility");
             _unit?.SetVisible(show);
+            _unit?.SampleVisibility(_hunter, show);
         }
         _parts.Update(_hunter, _settings, show && Units.Any(u => u.Alive));
         _weather.Update(_settings, _parts, deltaTime);
@@ -204,7 +205,7 @@ public sealed class NativePlugin : IPlugin
 
     private bool _builtWithTextures, _rebuiltForTextures, _buildHasTextures;
     private string _textureStatus = "not checked";
-    private string _dumpStatus = "";
+    private string _dumpStatus = "", _visStatus = "";
 
     private int TextureKinds() => _store.WithExtension(".tex").Count(kv => kv.Key.StartsWith("pl\\"));
 
@@ -257,6 +258,9 @@ public sealed class NativePlugin : IPlugin
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);
                 File.WriteAllBytes(file, data);
             }
+            // the material file holds the wet-look markers: no copy of it is kept in the mod's own memory, so
+            // the memory search only finds the game's copies
+            foreach (var k in result.Files.Keys.Where(k => k.EndsWith(".mrl3")).ToList()) result.Files[k] = Array.Empty<byte>();
             return result;
         });
     }
@@ -372,6 +376,17 @@ public sealed class NativePlugin : IPlugin
                 catch (Exception e) { _dumpStatus = "failed: " + e.Message; }
             }
             if (_dumpStatus.Length > 0) { ImGui.SameLine(); ImGui.TextDisabled(_dumpStatus); }
+            if (_unit != null && ImGui.Button("Save visibility report (look up until she disappears, then click)"))
+            {
+                try
+                {
+                    var file = Path.Combine(_paths.PluginDir, "visibility.txt");
+                    File.WriteAllLines(file, new[] { GameLog.Build, "Every change of the values that decide whether the avatar is drawn (newest last):" }.Concat(_unit.VisibilityLog));
+                    _visStatus = "saved visibility.txt";
+                }
+                catch (Exception e) { _visStatus = "failed: " + e.Message; }
+            }
+            if (_visStatus.Length > 0) { ImGui.SameLine(); ImGui.TextDisabled(_visStatus); }
             ImGui.TextWrapped($"  Avatar textures: {_textureStatus}; hunter textures captured: {TextureKinds()} of 3");
             if (_unit != null)
                 ImGui.TextWrapped($"  Physics: {_unit.Springs.JointCount} joints, {_unit.Springs.Steps} steps ({_unit.LastStepSeconds * 1000:0.#} ms), swing {_unit.Springs.LastSwingDegrees:0.#} degrees{(_settings.Physics.Enabled ? "" : " (turned off)")}");

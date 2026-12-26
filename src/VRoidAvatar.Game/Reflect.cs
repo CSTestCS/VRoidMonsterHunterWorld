@@ -274,7 +274,8 @@ internal static unsafe class Reflect
         var p = Find(o, name);
         if (p == null || !p.IsProperty || p.IsArray || p.Getter == 0 || !InGameCode(p.Getter)) return null;
         if (p.Type == PropType.Bool) return ((delegate* unmanaged<nint, byte>)p.Getter)(o.Instance) != 0 ? 1 : 0;
-        if (p.Type == PropType.S32) return ((delegate* unmanaged<nint, int>)p.Getter)(o.Instance);
+        if (p.Type is PropType.S32 or PropType.U32) return ((delegate* unmanaged<nint, int>)p.Getter)(o.Instance);
+        if (p.Type is PropType.U8 or PropType.S8) return ((delegate* unmanaged<nint, byte>)p.Getter)(o.Instance);
         return null;
     }
 

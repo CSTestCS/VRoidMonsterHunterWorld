@@ -1,98 +1,159 @@
-using SharpPluginLoader.Core;
-using SharpPluginLoader.Core.Resources;
+using System.Runtime.InteropServices;
 using VRoidAvatar.Conversion;
 using VRoidAvatar.Game;
 
 namespace VRoidAvatar.Native;
 
 /// <summary>
-/// The gradual wet look. Every avatar material borrows a game material whose constant buffer holds a base
-/// colour factor and a roughness value (see <see cref="WetParam"/>). The build marks each buffer; here the live
-/// copies are found in memory, through the avatar model's materials (mpMaterials) and up to two pointers deep,
-/// and every frame their colour is darkened and their roughness lowered in proportion to the wetness.
-/// Only memory that still holds the avatar's own marker is ever written.
+/// The wet look. Every avatar material borrows a game material whose constant buffer holds a base colour
+/// factor, a roughness and a specular value (see <see cref="WetParam"/>). The build marks each buffer in its
+/// padding; here every copy of the marked buffers the game made in memory is found, and their colour,
+/// roughness and specular are set from the wetness: soaked = glossy and a little darker, dry = as built.
+///
+/// The search goes through all of the game's writable memory on a background thread with ReadProcessMemory,
+/// which fails safely on memory that is gone instead of crashing. Writes use WriteProcessMemory, and only
+/// where the avatar's own marker still is.
 /// </summary>
-internal sealed unsafe class WetLook
+internal sealed class WetLook
 {
     public const float Darken = 0.62f, SkinDarken = 0.85f, WetRoughness = 0.3f, WetSpecular = 1.4f;
 
     private readonly List<(WetParam P, nint Block)> _found = new();
+    private Task<List<(WetParam, nint)>>? _search;
     private int _tries;
     private long _nextTry;
     private float _applied = -1;
     public string Status { get; private set; } = "waiting for the avatar";
 
-    public void Reset() { _found.Clear(); _tries = 0; _nextTry = 0; _applied = -1; Status = "waiting for the avatar"; }
+    public void Reset() { _found.Clear(); _search = null; _tries = 0; _nextTry = 0; _applied = -1; Status = "waiting for the avatar"; }
 
-    /// <summary>Looks for the marked buffers (a few tries, two seconds apart, until found).</summary>
-    public void Find(AvatarUnit unit, IReadOnlyList<WetParam> wanted)
+    /// <summary>Starts a search when needed (after the avatar appears; again later if nothing was found) and collects its result.</summary>
+    public void Find(IReadOnlyList<WetParam> wanted)
     {
-        if (_found.Count > 0 || _tries >= 5 || wanted.Count == 0) { if (wanted.Count == 0) Status = "no material values located when building"; return; }
+        if (wanted.Count == 0) { Status = "no material values located when building"; return; }
+        if (_search is { IsCompleted: true } done)
+        {
+            _search = null;
+            if (done.IsCompletedSuccessfully) { _found.Clear(); _found.AddRange(done.Result); }
+            int materials = _found.Select(f => f.P.Material).Distinct().Count();
+            Status = _found.Count > 0
+                ? $"working ({materials} of {wanted.Count} materials, {_found.Count} copies in memory)"
+                : done.IsFaulted ? "search failed: " + done.Exception!.GetBaseException().Message
+                : _tries >= 3 ? "the material values were not found in memory" : "not found yet; looking again shortly";
+            GameLog.Step(_found.Count > 0 ? "avatar material values found" : "avatar material values not found");
+            _applied = -1;
+        }
+        if (_search != null || _found.Count > 0 || _tries >= 3) return;
         long now = Environment.TickCount64;
         if (now < _nextTry) return;
-        _nextTry = now + 2000;
+        _nextTry = now + 10000;
         _tries++;
-        GameLog.Step("look for the avatar's material values");
-        var byKey = wanted.ToDictionary(w => BitConverter.ToUInt64(w.Marker));
-        var blocks = new HashSet<nint>();
-        var visited = new HashSet<nint>();
-        void Scan(nint obj, int len, int depth)
-        {
-            if (!visited.Add(obj) || !Reflect.IsMapped(obj, len)) return;
-            for (int off = 0; off + 8 <= len; off += 4)
-            {
-                ulong v = *(ulong*)(obj + off);
-                if ((uint)v != 0x74775256u) continue;   // "VRwt"
-                if (!byKey.TryGetValue(v, out var w)) continue;
-                nint block = obj + off - w.MarkerOffset;
-                if (!Matches(block, w) || !blocks.Add(block)) continue;
-                _found.Add((w, block));
-            }
-            if (depth == 0) return;
-            for (int off = 0; off + 8 <= Math.Min(len, 0x200); off += 8)
-            {
-                nint p = *(nint*)(obj + off);
-                if (p != obj && Reflect.IsReadable(p)) Scan(p, depth == 2 ? 0x600 : 0x400, depth - 1);
-            }
-        }
-        foreach (var mat in Reflect.Objects(unit.Unit!, "mpMaterials")) Scan(mat, 0x600, 2);
-        var rMaterial = MtDti.Find("rMaterial");
-        if (_found.Count == 0 && rMaterial != null)
-        {
-            var res = ResourceManager.GetResource<Resource>(unit.ModelPath, rMaterial, LoadFlags.Blocking);
-            if (res != null && res.Instance != 0) Scan(res.Instance, 0x800, 2);
-        }
-        int materials = _found.Select(f => f.P.Material).Distinct().Count();
-        Status = _found.Count > 0
-            ? $"working ({materials} of {wanted.Count} materials, {_found.Count} value blocks)"
-            : _tries >= 5 ? "the material values were not found in memory" : $"looking for the material values (try {_tries})";
-        if (_found.Count > 0) GameLog.Step("avatar material values found");
-        _applied = -1;
+        Status = $"searching the game's memory (try {_tries})";
+        GameLog.Step("search memory for the avatar's material values");
+        var list = wanted.ToList();
+        _search = Task.Run(() => Search(list));
     }
 
-    private static bool Matches(nint block, WetParam w)
-    {
-        if (!Reflect.IsMapped(block, WetParam.SkinSize)) return false;
-        // the colour's alpha is never changed; colour and roughness may already hold a wet value
-        if (MathF.Abs(*(float*)(block + WetParam.ColorOffset + 12) - w.BaseColor[3]) > 0.001f) return false;
-        float r = *(float*)(block + WetParam.RoughnessOffset);
-        return float.IsFinite(r) && r <= w.Roughness + 0.001f && r >= w.Roughness * WetRoughness - 0.001f;
-    }
-
-    /// <summary>Sets every found buffer for this wetness (0 = the material as built).</summary>
+    /// <summary>Sets every found buffer for this wetness (0 = the material as built, 1 = soaked).</summary>
     public void Apply(float wet)
     {
         if (_found.Count == 0) return;
         wet = Math.Clamp(wet, 0f, 1f);
         if (MathF.Abs(wet - _applied) < 0.002f) return;
         _applied = wet;
+        var buf = new byte[40];
         foreach (var (w, block) in _found)
         {
-            if (*(ulong*)(block + w.MarkerOffset) != BitConverter.ToUInt64(w.Marker)) continue;   // not ours (any more)
+            if (!Read(block + w.MarkerOffset, buf.AsSpan(0, 8)) || !buf.AsSpan(0, 8).SequenceEqual(w.Marker)) continue;   // not ours (any more)
             float dark = 1f + ((w.Skin ? SkinDarken : Darken) - 1f) * wet;
-            for (int i = 0; i < 3; i++) *(float*)(block + WetParam.ColorOffset + i * 4) = w.BaseColor[i] * dark;
-            *(float*)(block + WetParam.RoughnessOffset) = w.Roughness * (1f + (WetRoughness - 1f) * wet);
-            *(float*)(block + WetParam.SpecularOffset) = Math.Min(1f, w.Specular * (1f + (WetSpecular - 1f) * wet));
+            var vals = new float[] { w.BaseColor[0] * dark, w.BaseColor[1] * dark, w.BaseColor[2] * dark };
+            Write(block + WetParam.ColorOffset, MemoryMarshal.AsBytes(vals.AsSpan()));
+            var rs = new float[] { w.Roughness * (1f + (WetRoughness - 1f) * wet), Math.Min(1f, w.Specular * (1f + (WetSpecular - 1f) * wet)) };
+            Write(block + WetParam.RoughnessOffset, MemoryMarshal.AsBytes(rs.AsSpan()));
         }
+    }
+
+    // ---- memory search ----
+
+    private static List<(WetParam, nint)> Search(List<WetParam> wanted)
+    {
+        // drop the build's leftover arrays (they hold the markers too) before looking
+        GC.Collect(2, GCCollectionMode.Forced, true, true);
+        var byKey = wanted.ToDictionary(w => BitConverter.ToUInt64(w.Marker));
+        var found = new List<(WetParam, nint)>();
+        const int Chunk = 4 << 20;
+        var buf = new byte[Chunk + 8];
+        var block = new byte[48];
+        nint at = 0x10000;
+        while (at < unchecked((nint)0x7FFF_FFFF_0000))
+        {
+            if (VirtualQuery(at, out var mi, (nuint)Marshal.SizeOf<MemoryInfo>()) == 0) break;
+            nint start = mi.BaseAddress, end = mi.BaseAddress + mi.RegionSize;
+            if (end <= at) break;
+            bool usable = mi.State == 0x1000 && mi.Type == 0x20000 && (mi.Protect & 0x100) == 0 && (mi.Protect & (0x04 | 0x40)) != 0;   // committed, private, read-write
+            if (usable)
+            {
+                for (nint p = start; p < end; p += Chunk)
+                {
+                    int len = (int)Math.Min(Chunk + 8, (long)(end - p));
+                    if (len < 8 || !Read(p, buf.AsSpan(0, len))) continue;
+                    var span = buf.AsSpan(0, len);
+                    int i = 0;
+                    while ((i = IndexOfTag(span, i)) >= 0)
+                    {
+                        if (i + 8 <= len && byKey.TryGetValue(BitConverter.ToUInt64(span.Slice(i, 8)), out var w))
+                        {
+                            nint b = p + i - w.MarkerOffset;
+                            if (Read(b, block) && Plausible(block, w)) found.Add((w, b));
+                        }
+                        i += 4;
+                    }
+                }
+            }
+            at = end;
+        }
+        return found;
+    }
+
+    private static int IndexOfTag(ReadOnlySpan<byte> s, int from)
+    {
+        ReadOnlySpan<byte> tag = "VRwt"u8;
+        int k = s[from..].IndexOf(tag);
+        return k < 0 ? -1 : from + k;
+    }
+
+    // the colour's alpha is never changed; colour and roughness may already hold a wet value
+    private static bool Plausible(byte[] b, WetParam w)
+    {
+        float alpha = BitConverter.ToSingle(b, WetParam.ColorOffset + 12);
+        float r = BitConverter.ToSingle(b, WetParam.RoughnessOffset);
+        return MathF.Abs(alpha - w.BaseColor[3]) < 0.001f && float.IsFinite(r) && r <= w.Roughness + 0.001f && r >= w.Roughness * WetRoughness - 0.001f;
+    }
+
+    private static bool Read(nint address, Span<byte> into)
+    {
+        unsafe { fixed (byte* p = into) return ReadProcessMemory(Self, address, (nint)p, (nuint)into.Length, out var n) && (int)n == into.Length; }
+    }
+
+    private static void Write(nint address, ReadOnlySpan<byte> data)
+    {
+        unsafe { fixed (byte* p = data) WriteProcessMemory(Self, address, (nint)p, (nuint)data.Length, out _); }
+    }
+
+    private static readonly nint Self = GetCurrentProcess();
+
+    [DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+    [DllImport("kernel32.dll")] private static extern bool ReadProcessMemory(nint process, nint address, nint buffer, nuint size, out nuint read);
+    [DllImport("kernel32.dll")] private static extern bool WriteProcessMemory(nint process, nint address, nint buffer, nuint size, out nuint written);
+    [DllImport("kernel32.dll")] private static extern nuint VirtualQuery(nint address, out MemoryInfo info, nuint length);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MemoryInfo
+    {
+        public nint BaseAddress, AllocationBase;
+        public uint AllocationProtect;
+        public ushort PartitionId;
+        public nint RegionSize;
+        public uint State, Protect, Type;
     }
 }
