@@ -57,11 +57,14 @@ public static class SurfacePresets
         return SurfacePreset.Cloth;
     }
 
+    // Only real hair uses the game's hair shader: it draws see-through (it fades its strands), which made
+    // the whole avatar look transparent when every cut-out material (VRoid marks most of them as such) used
+    // it. Other cut-out materials use an armour material that has an alpha map (cut-out, solid elsewhere).
     public static TemplateKind KindFor(SurfacePreset p, bool alpha) => p switch
     {
-        SurfacePreset.Skin or SurfacePreset.Face => alpha ? TemplateKind.Hair : TemplateKind.Skin,
+        SurfacePreset.Skin or SurfacePreset.Face => alpha ? TemplateKind.Equipment : TemplateKind.Skin,
         SurfacePreset.Hair => TemplateKind.Hair,
-        _ => alpha ? TemplateKind.Hair : TemplateKind.Equipment,
+        _ => TemplateKind.Equipment,
     };
 }
 
@@ -117,7 +120,7 @@ public sealed class MaterialBuilder
             throw new InvalidDataException("No hunter materials have been captured yet. Load into a hub or area with the hunter visible once, then rebuild.");
     }
 
-    public MaterialTemplate Pick(TemplateKind kind)
+    public MaterialTemplate Pick(TemplateKind kind, bool cutout = false)
     {
         var order = kind switch
         {
@@ -127,7 +130,9 @@ public sealed class MaterialBuilder
         };
         foreach (var k in order)
         {
-            var best = _templates.Where(t => t.Kind == k).OrderByDescending(t => t.Score).FirstOrDefault();
+            var best = _templates.Where(t => t.Kind == k)
+                .OrderByDescending(t => t.Score + (k == TemplateKind.Equipment && (t.Material.Texture("tAlphaMap") != null) == cutout ? 8 : 0))
+                .FirstOrDefault();
             if (best != null)
             {
                 if (k != kind) Notes.Add($"No {kind} material captured; using a {k} material instead");
@@ -185,7 +190,8 @@ public sealed class MaterialBuilder
             if (preset == SurfacePreset.Hidden) preset = SurfacePreset.Cloth;
 
             bool alpha = vm.AlphaMode != "OPAQUE";
-            var tpl = Pick(SurfacePresets.KindFor(preset, alpha));
+            var tpl = Pick(SurfacePresets.KindFor(preset, alpha), alpha);
+            Notes.Add($"{vm.Name}: {preset}, {vm.AlphaMode.ToLowerInvariant()}, uses {tpl.Kind} material from {tpl.SourcePath}{(tpl.Material.Texture("tAlphaMap") != null ? " (with alpha map)" : "")}");
             var mat = tpl.Material.Clone();
             mat.NameHash = JamCrc.Compute(name);
 
@@ -272,7 +278,8 @@ public sealed class MaterialBuilder
             p[i + 2] = ToByte(p[i + 2] / 255f * f.Z);
             float a = p[i + 3] / 255f * f.W;
             if (vm.AlphaMode == "MASK") a = a >= vm.AlphaCutoff ? 1f : 0f;
-            p[i + 3] = alpha ? ToByte(a) : kind == TemplateKind.Skin ? ToByte(sv.Roughness) : (byte)255;
+            // opaque materials keep a full alpha: the game's skin shader also fades by it (0.6 made skin see-through)
+            p[i + 3] = alpha ? ToByte(a) : (byte)255;
         }
         return img;
     }
