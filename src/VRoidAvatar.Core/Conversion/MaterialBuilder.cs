@@ -113,12 +113,21 @@ public sealed class MaterialBuilder
                 if (m.Texture("tRMTMap") != null) score += 2;
                 if (kind == TemplateKind.Equipment && m.Texture("tAlphaMap") != null) score -= 1;
                 if (preferred) score += 1;
+                // Textures the avatar does not replace keep the armour's own (fur, detail noise, ...); those
+                // showed as grainy fur over the avatar's legs and back, so plain materials win.
+                score -= 6 * ExtraTextures(m);
                 _templates.Add(new MaterialTemplate { SourcePath = path, File = f, Material = m, Kind = kind.Value, Score = score });
             }
         }
         if (_templates.Count == 0)
             throw new InvalidDataException("No hunter materials have been captured yet. Load into a hub or area with the hunter visible once, then rebuild.");
     }
+
+    private static readonly string[] Replaced = AlbedoNames.Concat(NormalNames).Concat(RmtNames).Concat(EmissiveNames).Concat(AlphaNames).ToArray();
+
+    /// <summary>How many textures of a material the avatar would leave pointing at the armour's own files.</summary>
+    public static int ExtraTextures(Mrl3Material m) =>
+        m.Textures.Count(b => !Replaced.Any(n => b.Is(n) || b.Is(n + "__disclosure")));
 
     public MaterialTemplate Pick(TemplateKind kind, bool cutout = false)
     {
@@ -191,7 +200,7 @@ public sealed class MaterialBuilder
 
             bool alpha = vm.AlphaMode != "OPAQUE";
             var tpl = Pick(SurfacePresets.KindFor(preset, alpha), alpha);
-            Notes.Add($"{vm.Name}: {preset}, {vm.AlphaMode.ToLowerInvariant()}, uses {tpl.Kind} material from {tpl.SourcePath}{(tpl.Material.Texture("tAlphaMap") != null ? " (with alpha map)" : "")}");
+            Notes.Add($"{vm.Name}: {preset}, {vm.AlphaMode.ToLowerInvariant()}, uses {tpl.Kind} material from {tpl.SourcePath}{(tpl.Material.Texture("tAlphaMap") != null ? " (with alpha map)" : "")}, {ExtraTextures(tpl.Material)} armour textures kept");
             var mat = tpl.Material.Clone();
             mat.NameHash = JamCrc.Compute(name);
 
@@ -277,7 +286,9 @@ public sealed class MaterialBuilder
             p[i + 1] = ToByte(p[i + 1] / 255f * f.Y);
             p[i + 2] = ToByte(p[i + 2] / 255f * f.Z);
             float a = p[i + 3] / 255f * f.W;
+            // The game draws part-transparent pixels as a dither (grain), so edges are cut hard instead.
             if (vm.AlphaMode == "MASK") a = a >= vm.AlphaCutoff ? 1f : 0f;
+            else if (alpha) a = a >= 0.5f ? 1f : 0f;
             // opaque materials keep a full alpha: the game's skin shader also fades by it (0.6 made skin see-through)
             p[i + 3] = alpha ? ToByte(a) : (byte)255;
         }
